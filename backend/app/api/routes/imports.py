@@ -20,9 +20,14 @@ from backend.app.data_ingestion.service import (
     run_csv_import,
     run_database_import,
 )
+from backend.app.data_ingestion.lifecycle import transition_import
 from backend.app.data_ingestion.csv_etl import canonical_request_type
 from backend.app.db.session import get_db
 from backend.app.identity.dependencies import get_current_tenant_id, require_roles
+from backend.app.integrations.postgres_connector import (
+    ConnectorConfigurationError,
+    authorized_secret_environment_variable,
+)
 from backend.app.models import ImportError, ImportJob, User, Integration
 from backend.app.models.entities import utcnow
 
@@ -117,26 +122,43 @@ async def create_import(
         )
         if integration is None:
             raise HTTPException(status_code=404, detail="Integration not found")
-        job = run_database_import(
-            db,
-            tenant_id,
-            current_user.id,
-            integration,
-            parse_mapping(mapping),
-            request_type,
-            settings.csv_row_limit,
-            approved_hosts={
-                host.strip()
-                for host in settings.approved_database_hosts.split(",")
-                if host.strip()
-            },
-            source_secret_prefix=settings.source_secret_prefix,
-            allow_private_hosts={
-                host.strip()
-                for host in settings.allow_private_database_hosts.split(",")
-                if host.strip()
-            },
-        )
+        try:
+            secret_environment_variable = (
+                authorized_secret_environment_variable(
+                    tenant_id,
+                    integration.secret_reference,
+                    settings.source_secret_bindings,
+                    settings.source_secret_prefix,
+                )
+            )
+            job = run_database_import(
+                db,
+                tenant_id,
+                current_user.id,
+                integration,
+                parse_mapping(mapping),
+                request_type,
+                settings.csv_row_limit,
+                approved_hosts={
+                    host.strip()
+                    for host in settings.approved_database_hosts.split(",")
+                    if host.strip()
+                },
+                source_secret_prefix=settings.source_secret_prefix,
+                source_secret_environment_variable=secret_environment_variable,
+                source_sslmode=settings.source_sslmode,
+                source_sslrootcert=settings.source_sslrootcert,
+                allow_private_hosts={
+                    host.strip()
+                    for host in settings.allow_private_database_hosts.split(",")
+                    if host.strip()
+                },
+            )
+        except ConnectorConfigurationError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(error),
+            ) from error
         return job_report(job)
 
     if file is None:
@@ -264,20 +286,35 @@ async def retry_import(
         raise HTTPException(status_code=404, detail="Import not found")
     if job.status in {"completed", "completed_with_errors"}:
         return job_report(job)
-    if file is None:
+    if job.status != "failed":
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Retry requires a new CSV upload",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Import cannot be retried from {job.status}",
         )
     if job.source_type != "csv":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Database-source retry must create a new import",
         )
+
+    previous_attempt = db.scalar(
+        select(ImportJob).where(
+            ImportJob.tenant_id == tenant_id,
+            ImportJob.retry_of_id == job.id,
+        )
+    )
+    if previous_attempt is not None:
+        return job_report(previous_attempt)
+
+    if file is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Retry requires a replacement CSV upload",
+        )
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Retry requires a new CSV upload",
+            detail="Retry requires a replacement CSV upload",
         )
     settings = get_settings()
     content = await file.read(settings.csv_upload_limit_bytes + 1)
@@ -286,7 +323,13 @@ async def retry_import(
             status_code=413,
             detail="CSV file exceeds the configured upload-size limit",
         )
-    retry_request_type = canonical_request_type(request_type or job.request_type)
+    try:
+        retry_request_type = canonical_request_type(request_type or job.request_type)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
     retry_mapping = parse_mapping(mapping) if mapping is not None else job.mapping
     new_job = run_csv_import(
         db,
@@ -297,6 +340,7 @@ async def retry_import(
         retry_mapping,
         retry_request_type,
         settings.csv_row_limit,
+        retry_of_id=job.id,
     )
     return job_report(new_job)
 
@@ -318,12 +362,15 @@ def cancel_import(
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Import not found")
-    if job.status in {"completed", "completed_with_errors", "failed", "cancelled"}:
+    if job.status != "pending":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Import cannot be cancelled from {job.status}",
+            detail=(
+                "Only pending imports can be cancelled; synchronous imports "
+                "cannot be interrupted while processing"
+            ),
         )
-    job.status = "cancelled"
+    transition_import(job, "cancelled")
     job.completed_at = utcnow()
     db.commit()
     db.refresh(job)

@@ -29,6 +29,15 @@ CANONICAL_REQUEST_TYPES = {
     "operational issue": "operational_issue",
 }
 
+REQUEST_IDENTITY_FIELDS = {
+    "purchase_request": ("external_request_id",),
+    "customer_complaint": ("external_ticket_id",),
+    "financial_transaction": ("external_transaction_id",),
+    "employee_request": ("external_request_id",),
+    "vendor_invoice": ("vendor_id", "invoice_number"),
+    "operational_issue": ("external_incident_id",),
+}
+
 
 def canonical_request_type(value):
     text = str(value).strip().lower().replace("-", "_").replace(" ", "_")
@@ -40,6 +49,44 @@ def canonical_request_type(value):
             "vendor_invoice, operational_issue"
         )
     return canonical
+
+
+def validate_mapping(headers, mapping, request_type):
+    if not isinstance(mapping, dict):
+        raise ValueError("mapping must be a JSON object")
+    if any(
+        not isinstance(source, str)
+        or not source.strip()
+        or not isinstance(target, str)
+        or not target.strip()
+        for source, target in mapping.items()
+    ):
+        raise ValueError("mapping source and target names must be non-empty strings")
+
+    missing_sources = sorted(set(mapping) - set(headers))
+    if missing_sources:
+        raise ValueError(
+            "Mapping refers to missing source columns: "
+            + ", ".join(missing_sources)
+        )
+
+    category = canonical_request_type(request_type)
+    identity_fields = set(REQUEST_IDENTITY_FIELDS[category])
+    configured_identity_fields = {
+        target.strip()
+        for target in mapping.values()
+        if target.strip() in identity_fields
+    }
+    if configured_identity_fields and configured_identity_fields != identity_fields:
+        required = ", ".join(REQUEST_IDENTITY_FIELDS[category])
+        raise ValueError(
+            f"Identity mapping for {category} must map all required fields: {required}"
+        )
+    return category, configured_identity_fields
+
+
+def count_rejected_rows(errors):
+    return len({error["row_number"] for error in errors})
 
 
 def detect_duplicate_headers(headers):
@@ -146,6 +193,7 @@ def normalize_email(value):
 
 
 def transform_and_validate(headers, rows, mapping, request_type):
+    request_type, identity_fields = validate_mapping(headers, mapping, request_type)
     valid = []
     errors = []
 
@@ -191,35 +239,46 @@ def transform_and_validate(headers, rows, mapping, request_type):
                     "source_value": None,
                 })
 
+        for identity_field in identity_fields:
+            if not payload.get(identity_field):
+                row_errors.append({
+                    "row_number": row_number,
+                    "field_name": identity_field,
+                    "error_code": "MISSING_IDENTITY_KEY",
+                    "explanation": (
+                        f"Configured identity field {identity_field} is required"
+                    ),
+                    "source_value": source.get(
+                        next(
+                            source_field
+                            for source_field, target_field in mapping.items()
+                            if target_field.strip() == identity_field
+                        )
+                    ),
+                })
+
         if row_errors:
             errors.extend(row_errors)
         else:
-            canonical = json.dumps(
-                {"request_type": request_type, "payload": payload},
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=True,
-            )
-            fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            identity_key = None
+            if identity_fields:
+                identity = {
+                    field: payload[field]
+                    for field in REQUEST_IDENTITY_FIELDS[request_type]
+                }
+                canonical = json.dumps(
+                    {"request_type": request_type, "identity": identity},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                )
+                identity_key = hashlib.sha256(
+                    canonical.encode("utf-8")
+                ).hexdigest()
             valid.append({
                 "row_number": row_number,
                 "payload": payload,
-                "fingerprint": fingerprint,
+                "identity_key": identity_key,
             })
 
-    fingerprints = set()
-    deduplicated = []
-    for item in valid:
-        if item["fingerprint"] in fingerprints:
-            errors.append({
-                "row_number": item["row_number"],
-                "field_name": None,
-                "error_code": "DUPLICATE_RECORD",
-                "explanation": "Duplicate record within this import",
-                "source_value": None,
-            })
-        else:
-            fingerprints.add(item["fingerprint"])
-            deduplicated.append(item)
-
-    return deduplicated, errors
+    return valid, errors

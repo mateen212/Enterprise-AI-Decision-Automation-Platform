@@ -1,12 +1,19 @@
+import concurrent.futures
+import json
 import io
 import os
+import secrets
+import socket
+import socketserver
+import threading
+import time
+from contextlib import contextmanager
 from types import SimpleNamespace
-from urllib.parse import urlparse, unquote
-from uuid import UUID
+from urllib.parse import unquote, urlparse
+from uuid import UUID, uuid4
 
 import psycopg
-import time
-from uuid import uuid4
+from psycopg import sql
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +22,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.app.identity.router as identity_router
-from backend.app.core.config import get_settings
+import backend.app.api.routes.imports as imports_routes
+import backend.app.api.routes.integrations as integrations_routes
 from backend.app.db.base import Base
 from backend.app.db.session import get_db
 from backend.app.main import app
@@ -29,14 +37,16 @@ from backend.app.data_ingestion.csv_etl import (
 )
 from backend.app.integrations.postgres_connector import (
     ConnectorConfigurationError,
+    authorized_secret_environment_variable,
+    resolve_password_with_prefix,
     test_postgres_connection as connector_test,
+    validate_resolved_host_addresses,
+    _connection_options,
 )
 
 
 @pytest.fixture
 def etl_db(monkeypatch):
-    from types import SimpleNamespace
-
     engine = create_engine(
         "sqlite+pysqlite://",
         connect_args={"check_same_thread": False},
@@ -61,12 +71,225 @@ def etl_db(monkeypatch):
         "get_settings",
         lambda: SimpleNamespace(allow_tenant_registration=True),
     )
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as client:
-        yield client, SessionLocal
-    app.dependency_overrides.clear()
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    try:
+        with TestClient(app) as client:
+            yield client, SessionLocal
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+@pytest.fixture
+def postgres_url():
+    value = os.environ.get("M3_TEST_DATABASE_URL")
+    if not value:
+        pytest.skip(
+            "M3_TEST_DATABASE_URL must point to an isolated PostgreSQL test database"
+        )
+    parsed = urlparse(value)
+    database = parsed.path.lstrip("/")
+    if (
+        database != "m3_test"
+        or not (parsed.hostname or "").startswith("m3-postgres-test-")
+    ):
+        pytest.fail(
+            "Refusing PostgreSQL integration test target; it must be a dedicated "
+            "m3_test database on the isolated m3-postgres-test network alias"
+        )
+    return value.replace("postgresql+psycopg://", "postgresql://", 1)
+
+
+@pytest.fixture
+def postgres_api(postgres_url, monkeypatch):
+    engine = create_engine(postgres_url)
+    session_factory = sessionmaker(
+        bind=engine,
+        autoflush=False,
+        autocommit=False,
+    )
+
+    def override_get_db():
+        db = session_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    monkeypatch.setattr(
+        identity_router,
+        "get_settings",
+        lambda: SimpleNamespace(allow_tenant_registration=True),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        engine.dispose()
+
+
+@contextmanager
+def cleanup_postgres_tenants(database_url):
+    tenant_ids = []
+    try:
+        yield tenant_ids.append
+    finally:
+        if tenant_ids:
+            with psycopg.connect(database_url) as connection:
+                with connection.cursor() as cursor:
+                    for tenant_id in tenant_ids:
+                        cursor.execute(
+                            "DELETE FROM tenants WHERE id = %s",
+                            (tenant_id,),
+                        )
+
+
+@contextmanager
+def postgres_tenant(database_url, label="Module 3 test"):
+    tenant_id = uuid4()
+    user_id = uuid4()
+    with psycopg.connect(database_url) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO tenants (id, name, status, created_at) "
+                "VALUES (%s,%s,%s,now())",
+                (tenant_id, f"{label} {tenant_id}", "active"),
+            )
+            cursor.execute(
+                "INSERT INTO users "
+                "(id, tenant_id, email, password_hash, status, created_at) "
+                "VALUES (%s,%s,%s,%s,%s,now())",
+                (
+                    user_id,
+                    tenant_id,
+                    f"{tenant_id}@example.test",
+                    "test-only",
+                    "active",
+                ),
+            )
+    try:
+        yield tenant_id, user_id
+    finally:
+        with psycopg.connect(database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
+
+
+@contextmanager
+def temporary_source_table(database_url):
+    table_name = f"m3_source_{uuid4().hex}"
+    identifier = sql.Identifier("public", table_name)
+    created = False
+    try:
+        with psycopg.connect(database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    sql.SQL(
+                        "CREATE TABLE {} "
+                        "(title text, description text, amount text, currency text, "
+                        "external_request_id text)"
+                    ).format(identifier)
+                )
+                cursor.execute(
+                    sql.SQL(
+                        "INSERT INTO {} "
+                        "(title, description, amount, currency, external_request_id) "
+                        "VALUES (%s, %s, %s, %s, %s)"
+                    ).format(identifier),
+                    (
+                        "PG Laptop",
+                        "PostgreSQL sourced request",
+                        "450",
+                        "USD",
+                        "request-001",
+                    ),
+                )
+        created = True
+        yield table_name
+    finally:
+        if created:
+            with psycopg.connect(database_url) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        sql.SQL("DROP TABLE IF EXISTS {}").format(identifier)
+                    )
+
+
+@contextmanager
+def postgres_readonly_role(database_url, table_name):
+    role_name = f"m3_ro_{uuid4().hex}"
+    password = secrets.token_urlsafe(24)
+    parsed = urlparse(database_url)
+    role_identifier = sql.Identifier(role_name)
+    table_identifier = sql.Identifier("public", table_name)
+    created = False
+    try:
+        with psycopg.connect(database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                        role_identifier,
+                        sql.Literal(password),
+                    )
+                )
+                cursor.execute(
+                    sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                        sql.Identifier(parsed.path.lstrip("/")),
+                        role_identifier,
+                    )
+                )
+                cursor.execute(
+                    sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(
+                        role_identifier
+                    )
+                )
+                cursor.execute(
+                    sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(
+                        table_identifier,
+                        role_identifier,
+                    )
+                )
+        created = True
+        yield role_name, password
+    finally:
+        if created:
+            with psycopg.connect(database_url) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        sql.SQL("REVOKE ALL PRIVILEGES ON TABLE {} FROM {}").format(
+                            table_identifier,
+                            role_identifier,
+                        )
+                    )
+                    cursor.execute(
+                        sql.SQL("REVOKE USAGE ON SCHEMA public FROM {}").format(
+                            role_identifier
+                        )
+                    )
+                    cursor.execute(
+                        sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(
+                            sql.Identifier(parsed.path.lstrip("/")),
+                            role_identifier,
+                        )
+                    )
+                    cursor.execute(
+                        sql.SQL("DROP ROLE {}").format(role_identifier)
+                    )
+
+
+def configure_test_secret(monkeypatch, routes, tenant_id, alias, env_name):
+    settings = SimpleNamespace(
+        source_secret_prefix="ETL_SOURCE_SECRET_",
+        source_secret_bindings=json.dumps({
+            str(tenant_id): {alias: env_name},
+        }),
+        source_sslmode="disable",
+        source_sslrootcert=None,
+        approved_database_hosts="db",
+        allow_private_database_hosts="db",
+    )
+    monkeypatch.setattr(routes, "get_settings", lambda: settings)
 
 
 def register(client, name, email):
@@ -137,11 +360,52 @@ def test_transformations_validation_and_duplicate_detection():
         mapping,
         "purchase_request",
     )
-    assert len(valid) == 1
+    assert len(valid) == 2
+    assert valid[0]["identity_key"] is None
+    assert valid[1]["identity_key"] is None
     codes = {error["error_code"] for error in errors}
     assert "REQUIRED_FIELD" in codes
     assert "INVALID_VALUE" in codes
-    assert "DUPLICATE_RECORD" in codes
+    assert "DUPLICATE_RECORD" not in codes
+
+
+def test_configured_identity_mapping_reports_missing_key():
+    headers_found, rows = extract_csv(
+        b"external_id,title,description\n,Invoice,Invoice description\n",
+        10,
+    )
+    valid, errors = transform_and_validate(
+        headers_found,
+        rows,
+        {
+            "external_id": "external_transaction_id",
+            "title": "title",
+            "description": "description",
+        },
+        "financial_transaction",
+    )
+    assert valid == []
+    assert [(error["error_code"], error["field_name"]) for error in errors] == [
+        ("MISSING_IDENTITY_KEY", "external_transaction_id"),
+    ]
+
+
+def test_composite_identity_mapping_must_include_each_configured_component():
+    headers_found, rows = extract_csv(
+        b"vendor,title,description\nacme,Invoice,Invoice description\n",
+        10,
+    )
+    with pytest.raises(ValueError, match="must map all required fields"):
+        transform_and_validate(
+            headers_found,
+            rows,
+            {
+                "vendor": "vendor_id",
+                "title": "title",
+                "description": "description",
+            },
+            "vendor_invoice",
+        )
 
 
 def test_csv_preview_import_and_cross_tenant_isolation(etl_db):
@@ -200,10 +464,19 @@ def test_csv_preview_import_and_cross_tenant_isolation(etl_db):
     ).status_code == 404
 
 
-def test_integration_cross_tenant_and_secret_redaction(etl_db):
+def test_integration_cross_tenant_and_secret_redaction(etl_db, monkeypatch):
     client, _ = etl_db
     tenant_a = register(client, "Integration A", "integ-a@etl.example")
     tenant_b = register(client, "Integration B", "integ-b@etl.example")
+    env_name = "ETL_SOURCE_SECRET_TEST_WAREHOUSE"
+    monkeypatch.setenv(env_name, "test-only-source-password")
+    configure_test_secret(
+        monkeypatch,
+        integrations_routes,
+        UUID(tenant_a.json()["user"]["tenant_id"]),
+        "warehouse",
+        env_name,
+    )
     auth = headers(tenant_a)
     created = client.post(
         "/api/v1/integrations",
@@ -211,7 +484,7 @@ def test_integration_cross_tenant_and_secret_redaction(etl_db):
         json={
             "name": "Warehouse",
             "provider": "postgresql",
-            "secret_reference": "ETL_SOURCE_SECRET_WAREHOUSE_DB_PASSWORD",
+            "secret_reference": "warehouse",
             "config": {
                 "host": "db",
                 "port": 5432,
@@ -239,11 +512,188 @@ def test_postgres_connector_rejects_unapproved_host_and_unsafe_table():
                 "host": "evil.example",
                 "database": "warehouse",
                 "username": "readonly",
-                "secret_reference": "WAREHOUSE_DB_PASSWORD",
+                "secret_reference": "warehouse",
                 "table": "requests",
             },
             {"db", "localhost"},
         )
+
+
+def test_secret_prefix_and_tenant_allowlist_fail_closed(monkeypatch):
+        for prefix in ("", "NOPE", "bad-prefix_"):
+            with pytest.raises(ConnectorConfigurationError):
+                authorized_secret_environment_variable(
+                    "tenant-a",
+                    "warehouse",
+                    {"tenant-a": {"warehouse": "ETL_SOURCE_SECRET_WAREHOUSE"}},
+                    prefix,
+                )
+
+        with pytest.raises(ConnectorConfigurationError, match="not authorized"):
+            authorized_secret_environment_variable(
+                "tenant-b",
+                "warehouse",
+                {"tenant-a": {"warehouse": "ETL_SOURCE_SECRET_WAREHOUSE"}},
+                "ETL_SOURCE_SECRET_",
+            )
+        with pytest.raises(ConnectorConfigurationError, match="not authorized"):
+            authorized_secret_environment_variable(
+                "tenant-a",
+                "warehouse",
+                {"tenant-a": {"warehouse": "DATABASE_URL"}},
+                "ETL_SOURCE_SECRET_",
+            )
+
+        with pytest.raises(ConnectorConfigurationError, match="unavailable"):
+            resolve_password_with_prefix(
+                "ETL_SOURCE_SECRET_DOES_NOT_EXIST",
+                "ETL_SOURCE_SECRET_",
+            )
+
+
+def test_connector_pins_validated_ip_and_keeps_tls_hostname(monkeypatch):
+    secret_name = "ETL_SOURCE_SECRET_TLS_PIN_TEST"
+    monkeypatch.setenv(secret_name, "test-only-password")
+    monkeypatch.setattr(
+            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
+            lambda *args, **kwargs: [
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 5432)),
+            ],
+    )
+    options, _, _ = _connection_options(
+            {
+                "host": "source.example",
+                "database": "warehouse",
+                "username": "readonly",
+                "secret_reference": "warehouse",
+                "table": "public.requests",
+            },
+            {"source.example"},
+            secret_name,
+            "ETL_SOURCE_SECRET_",
+            5,
+            set(),
+            "verify-full",
+            "/trusted/source-ca.pem",
+    )
+    assert options["host"] == "source.example"
+    assert options["hostaddr"] == "8.8.8.8"
+    assert options["sslmode"] == "verify-full"
+    assert options["sslrootcert"] == "/trusted/source-ca.pem"
+
+
+def test_resolved_host_policy_covers_ipv4_ipv6_and_mixed_dns(monkeypatch):
+        def records(*addresses):
+            return [
+                (
+                    socket.AF_INET if ":" not in address else socket.AF_INET6,
+                    socket.SOCK_STREAM,
+                    0,
+                    "",
+                    (address, 5432),
+                )
+                for address in addresses
+            ]
+
+        monkeypatch.setattr(
+            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
+            lambda *args, **kwargs: records("10.2.3.4"),
+        )
+        with pytest.raises(ConnectorConfigurationError, match="restricted"):
+            validate_resolved_host_addresses("private.example")
+        assert validate_resolved_host_addresses(
+            "private.example",
+            allow_private=True,
+        ) == ["10.2.3.4"]
+
+        monkeypatch.setattr(
+            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
+            lambda *args, **kwargs: records("8.8.8.8", "169.254.169.254"),
+        )
+        with pytest.raises(ConnectorConfigurationError, match="metadata"):
+            validate_resolved_host_addresses(
+                "mixed.example",
+                allow_private=True,
+            )
+
+        for address in ("127.0.0.1", "::1", "fe80::1"):
+            monkeypatch.setattr(
+                "backend.app.integrations.postgres_connector.socket.getaddrinfo",
+                lambda *args, address=address, **kwargs: records(address),
+            )
+            with pytest.raises(ConnectorConfigurationError, match="restricted"):
+                validate_resolved_host_addresses(address)
+
+
+def test_connector_connection_error_redacts_source_secret(monkeypatch):
+        marker = "never-show-this-source-password"
+        secret_name = "ETL_SOURCE_SECRET_REDACTION_TEST"
+        monkeypatch.setenv(secret_name, marker)
+        monkeypatch.setattr(
+            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
+            lambda *args, **kwargs: [
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 5432))
+            ],
+        )
+        monkeypatch.setattr(
+            "backend.app.integrations.postgres_connector.psycopg.connect",
+            lambda **kwargs: (_ for _ in ()).throw(
+                psycopg.OperationalError(f"failure containing {marker}")
+            ),
+        )
+        with pytest.raises(ConnectorConfigurationError) as error:
+            connector_test(
+                {
+                    "host": "source.example",
+                    "database": "warehouse",
+                    "username": "readonly",
+                    "secret_reference": "warehouse",
+                },
+                {"source.example"},
+                secret_environment_variable=secret_name,
+            )
+        assert marker not in str(error.value)
+        assert error.value.__cause__ is None
+
+
+def test_connector_timeout_waits_for_a_real_postgres_handshake(monkeypatch):
+        accepted = threading.Event()
+
+        class SlowPostgresHandshake(socketserver.BaseRequestHandler):
+            def handle(self):
+                accepted.set()
+                self.request.recv(128)
+                time.sleep(2)
+
+        class SlowServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        secret_name = "ETL_SOURCE_SECRET_TIMEOUT_TEST"
+        monkeypatch.setenv(secret_name, "timeout-test-password")
+        with SlowServer(("127.0.0.1", 0), SlowPostgresHandshake) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            started = time.monotonic()
+            with pytest.raises(ConnectorConfigurationError, match="connection test failed"):
+                connector_test(
+                    {
+                        "host": "127.0.0.1",
+                        "port": server.server_address[1],
+                        "database": "warehouse",
+                        "username": "readonly",
+                        "secret_reference": "timeout",
+                    },
+                    {"127.0.0.1"},
+                    secret_environment_variable=secret_name,
+                    timeout_seconds=1,
+                    allow_private_hosts={"127.0.0.1"},
+                    sslmode="disable",
+                )
+            assert accepted.wait(1)
+            assert time.monotonic() - started < 2.5
+            server.shutdown()
+            worker.join(timeout=1)
 
 
 def test_lifecycle_transitions_and_invalid_transition():
@@ -268,6 +718,118 @@ def test_lifecycle_transitions_and_invalid_transition():
     with pytest.raises(InvalidImportTransition):
         transition_import(job, "completed")
 
+    job.status = "pending"
+    transition_import(job, "cancelled")
+    with pytest.raises(InvalidImportTransition):
+        transition_import(job, "extracting")
+
+
+@pytest.mark.parametrize(
+    "failure_stage",
+    ["extracting", "validating", "transforming", "loading"],
+)
+def test_csv_pipeline_stage_failure_is_persisted_as_failed(
+    etl_db,
+    monkeypatch,
+    failure_stage,
+):
+    import backend.app.data_ingestion.service as service
+    from backend.app.models import BusinessRequest, ImportJob
+
+    client, SessionLocal = etl_db
+    registration = register(
+        client,
+        f"Failure tenant {uuid4().hex}",
+        f"failure-{uuid4().hex}@etl.example",
+    )
+    assert registration.status_code == 201
+    tenant_id = UUID(registration.json()["user"]["tenant_id"])
+    user_id = UUID(registration.json()["user"]["id"])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(f"injected {failure_stage} failure")
+
+    if failure_stage == "extracting":
+        monkeypatch.setattr(service, "extract_csv", fail)
+    elif failure_stage == "validating":
+        monkeypatch.setattr(service, "transform_and_validate", fail)
+    else:
+        original_transition = service.transition_import
+
+        def fail_transition(job, next_status):
+            if next_status == failure_stage:
+                fail()
+            return original_transition(job, next_status)
+
+        monkeypatch.setattr(service, "transition_import", fail_transition)
+
+    db = SessionLocal()
+    try:
+        job = service.run_csv_import(
+            db,
+            tenant_id,
+            user_id,
+            "failure.csv",
+            b"title,description\nValid,Description\n",
+            {"title": "title", "description": "description"},
+            "purchase_request",
+            100,
+        )
+        assert job.status == "failed"
+        assert job.completed_at is not None
+        assert job.error_summary["message"] == (
+            f"injected {failure_stage} failure"
+        )
+        assert db.scalar(
+            select(BusinessRequest.id).where(
+                BusinessRequest.tenant_id == tenant_id,
+            )
+        ) is None
+        stored_job = db.get(ImportJob, job.id)
+        assert stored_job.status == "failed"
+    finally:
+        db.close()
+
+
+def test_rejected_row_count_counts_rows_not_field_errors(etl_db):
+    from backend.app.data_ingestion.service import run_csv_import
+    from backend.app.models import ImportError, ImportJob
+
+    client, SessionLocal = etl_db
+    registration = register(
+        client,
+        f"Rejected rows tenant {uuid4().hex}",
+        f"rejected-{uuid4().hex}@etl.example",
+    )
+    assert registration.status_code == 201
+    tenant_id = UUID(registration.json()["user"]["tenant_id"])
+    user_id = UUID(registration.json()["user"]["id"])
+
+    db = SessionLocal()
+    try:
+        job = run_csv_import(
+            db,
+            tenant_id,
+            user_id,
+            "invalid.csv",
+            b"title,description\n,\n",
+            {"title": "title", "description": "description"},
+            "purchase_request",
+            100,
+        )
+        errors = db.scalars(
+            select(ImportError).where(ImportError.import_id == job.id)
+        ).all()
+        assert job.status == "completed_with_errors"
+        assert job.total_rows == 1
+        assert job.valid_rows == 0
+        assert job.rejected_rows == 1
+        assert len(errors) == 2
+        assert job.error_summary["total_errors"] == 2
+        assert db.get(ImportJob, job.id).rejected_rows == 1
+    finally:
+        db.close()
+
 
 def test_canonical_request_type_aliases():
     from backend.app.data_ingestion.csv_etl import canonical_request_type
@@ -279,486 +841,903 @@ def test_canonical_request_type_aliases():
         canonical_request_type("unknown_category")
 
 
-def test_real_postgres_extraction_and_loading(monkeypatch):
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL is required for PostgreSQL integration test")
-
-    database_url = os.environ["DATABASE_URL"].replace(
-        "postgresql+psycopg://",
-        "postgresql://",
-    )
-    parsed = urlparse(database_url)
-    password = unquote(parsed.password or "")
-
-    tenant_id = uuid4()
-    user_id = uuid4()
-
-    secret_name = "ETL_SOURCE_SECRET_PG_TEST_PASSWORD"
-    monkeypatch.setenv(secret_name, password)
-    source_table = "module3_etl_source"
-
-    with psycopg.connect(database_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                f'DROP TABLE IF EXISTS "{source_table}"'
-            )
-            cursor.execute(
-                f'CREATE TABLE "{source_table}" '
-                "(title text, description text, amount text, currency text)"
-            )
-            cursor.execute(
-                f'INSERT INTO "{source_table}" '
-                "(title, description, amount, currency) "
-                "VALUES (%s, %s, %s, %s)",
-                ("PG Laptop", "PostgreSQL sourced request", "450", "USD"),
-            )
-
-    with psycopg.connect(database_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO tenants (id, name, status, created_at) VALUES (%s,%s,%s,now())",
-                (tenant_id, f"Postgres Tenant {tenant_id}", "active"),
-            )
-            cursor.execute(
-                "INSERT INTO users (id, tenant_id, email, password_hash, status, created_at) "
-                "VALUES (%s,%s,%s,%s,%s,now())",
-                (user_id, tenant_id, f"{tenant_id}@example.com", "test-only", "active"),
-            )
-
-    engine = create_engine(database_url)
-    RealSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    db = RealSession()
-    from backend.app.models import Integration, BusinessRequest
+def test_real_postgres_extraction_and_loading(postgres_url, monkeypatch):
     from backend.app.data_ingestion.service import run_database_import
+    from backend.app.models import BusinessRequest, Integration
 
-    integration = Integration(
-        tenant_id=tenant_id,
-        name="Real PostgreSQL Source",
-        provider="postgresql",
-        status="connected",
-        secret_reference=secret_name,
-        config={
-            "host": "db",
-            "port": 5432,
-            "database": parsed.path.lstrip("/"),
-            "username": parsed.username,
-            "table": source_table,
-            "secret_reference": secret_name,
-        },
-    )
-    db.add(integration)
-    db.flush()
-    job = run_database_import(
-        db,
-        tenant_id,
-        user_id,
-        integration,
-        {
-            "title": "title",
-            "description": "description",
-            "amount": "amount",
-            "currency": "currency",
-        },
-        "purchase_request",
-        100,
-        {"db", "localhost"},
-        "ETL_SOURCE_SECRET_",
-        allow_private_hosts={"db", "localhost"},
-    )
-    assert job.status == "completed", job.error_summary
-    assert job.inserted_rows == 1
-    loaded = db.scalars(
-        select(BusinessRequest).where(
-            BusinessRequest.tenant_id == tenant_id,
-        )
-    ).all()
-    assert len(loaded) == 1
-    assert loaded[0].payload["title"] == "PG Laptop"
-
-    repeated = run_database_import(
-        db,
-        tenant_id,
-        user_id,
-        integration,
-        {
-            "title": "title",
-            "description": "description",
-            "amount": "amount",
-            "currency": "currency",
-        },
-        "purchase_request",
-        100,
-        {"db", "localhost"},
-        "ETL_SOURCE_SECRET_",
-        allow_private_hosts={"db", "localhost"},
-    )
-    assert repeated.status == "completed"
-    assert repeated.inserted_rows == 0
-    assert repeated.skipped_rows == 1
-    repeated_loaded = db.scalars(
-        select(BusinessRequest).where(
-            BusinessRequest.tenant_id == tenant_id,
-        )
-    ).all()
-    assert len(repeated_loaded) == 1
-    db.close()
-    engine.dispose()
-
-    with psycopg.connect(database_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(f'DROP TABLE IF EXISTS "{source_table}"')
-            cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
-
-
-def test_real_postgres_tenant_isolation_and_cross_tenant_access(monkeypatch):
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL is required for PostgreSQL tenant-isolation test")
-
-    db_url = os.environ["DATABASE_URL"].replace(
-        "postgresql+psycopg://",
-        "postgresql://",
-    )
-    engine = create_engine(db_url)
-    RealSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-
-    def override_get_db():
-        db = RealSession()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    monkeypatch.setattr(
-        identity_router,
-        "get_settings",
-        lambda: SimpleNamespace(allow_tenant_registration=True),
-    )
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    tenant_a = register(client, f"PG Tenant A {uuid4().hex}", f"a-{uuid4().hex}@example.com")
-    tenant_b = register(client, f"PG Tenant B {uuid4().hex}", f"b-{uuid4().hex}@example.com")
-    assert tenant_a.status_code == 201
-    assert tenant_b.status_code == 201
-
-    tenant_a_id = UUID(tenant_a.json()["user"]["tenant_id"])
-    tenant_b_id = UUID(tenant_b.json()["user"]["tenant_id"])
-    headers_a = headers(tenant_a)
-    headers_b = headers(tenant_b)
-
-    created = client.post(
-        "/api/v1/integrations",
-        headers=headers_b,
-        json={
-            "name": f"Tenant B Source {uuid4().hex}",
-            "provider": "postgresql",
-            "secret_reference": f"ETL_SOURCE_SECRET_{uuid4().hex.upper()}",
-            "config": {"host": "db", "database": "enterprise_ai", "username": "readonly", "table": "public.purchase_requests"},
-        },
-    )
-    assert created.status_code == 201
-    integration_id = created.json()["id"]
-
-    db_url = os.environ["DATABASE_URL"].replace(
-        "postgresql+psycopg://",
-        "postgresql://",
-    )
-
-    with psycopg.connect(db_url) as connection:
-        with connection.cursor() as cursor:
-            job_id = uuid4()
-            cursor.execute(
-                """
-                INSERT INTO import_jobs (
-                    id, tenant_id, created_by, source_type, source_name, status,
-                    mapping, request_type, source_metadata, total_rows, valid_rows,
-                    inserted_rows, skipped_rows, rejected_rows, error_summary,
-                    started_at, created_at, updated_at
+    parsed = urlparse(postgres_url)
+    secret_name = f"ETL_SOURCE_SECRET_M3_{uuid4().hex.upper()}"
+    with temporary_source_table(postgres_url) as source_table:
+        admin_secret = f"ETL_SOURCE_SECRET_M3_ADMIN_{uuid4().hex.upper()}"
+        monkeypatch.setenv(admin_secret, unquote(parsed.password or ""))
+        with pytest.raises(
+            ConnectorConfigurationError,
+            match="write access|least-privilege read-only",
+        ):
+            connector_test(
+                {
+                    "host": parsed.hostname,
+                    "port": parsed.port or 5432,
+                    "database": parsed.path.lstrip("/"),
+                    "username": parsed.username,
+                    "table": source_table,
+                    "secret_reference": "admin",
+                },
+                {parsed.hostname},
+                secret_environment_variable=admin_secret,
+                allow_private_hosts={parsed.hostname},
+                sslmode="disable",
+            )
+        with postgres_tenant(postgres_url, "PostgreSQL source") as (tenant_id, user_id):
+            with postgres_readonly_role(postgres_url, source_table) as (
+                source_user,
+                password,
+            ):
+                monkeypatch.setenv(secret_name, password)
+                config = {
+                    "host": parsed.hostname,
+                    "port": parsed.port or 5432,
+                    "database": parsed.path.lstrip("/"),
+                    "username": source_user,
+                    "table": source_table,
+                    "secret_reference": "warehouse",
+                }
+                source_settings = {
+                    "secret_environment_variable": secret_name,
+                    "source_secret_prefix": "ETL_SOURCE_SECRET_",
+                    "allow_private_hosts": {parsed.hostname},
+                    "sslmode": "disable",
+                }
+                connection_report = connector_test(
+                    config,
+                    {parsed.hostname},
+                    **source_settings,
                 )
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now(),now())
-                """,
-                (
-                    job_id,
-                    tenant_b_id,
-                    UUID(tenant_b.json()["user"]["id"]),
-                    "csv",
-                    "tenant-b.csv",
-                    "pending",
-                    "{}",
-                    "purchase_request",
-                    "{}",
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    "{}",
-                ),
-            )
+                assert connection_report["transaction_read_only"] is True
+                assert connection_report["source_table_role_checked"] is True
+                from backend.app.integrations.postgres_connector import (
+                    extract_postgres_table,
+                )
+                selected_headers, selected_rows = extract_postgres_table(
+                    config,
+                    {parsed.hostname},
+                    **source_settings,
+                    columns=("title",),
+                )
+                assert selected_headers == ["title"]
+                assert len(selected_rows) == 1
 
-    assert client.get("/api/v1/imports", headers=headers_a).json() == []
-    assert client.get(f"/api/v1/imports/{job_id}", headers=headers_a).status_code == 404
-    assert client.get(f"/api/v1/imports/{job_id}/errors", headers=headers_a).status_code == 404
-    assert client.post(f"/api/v1/imports/{job_id}/retry", headers=headers_a).status_code in {404, 422}
-    assert client.post(f"/api/v1/imports/{job_id}/cancel", headers=headers_a).status_code == 404
-    assert client.get(f"/api/v1/integrations/{integration_id}", headers=headers_a).status_code == 404
-    assert client.post(f"/api/v1/integrations/{integration_id}/test", headers=headers_a).status_code in {404, 403}
+                engine = create_engine(postgres_url)
+                session_factory = sessionmaker(
+                    bind=engine,
+                    autoflush=False,
+                    autocommit=False,
+                )
+                db = session_factory()
+                try:
+                    integration = Integration(
+                        tenant_id=tenant_id,
+                        name="Test PostgreSQL Source",
+                        provider="postgresql",
+                        status="connected",
+                        secret_reference="warehouse",
+                        config=config,
+                    )
+                    db.add(integration)
+                    db.flush()
+                    mapping = {
+                        "title": "title",
+                        "description": "description",
+                        "amount": "amount",
+                        "currency": "currency",
+                        "external_request_id": "external_request_id",
+                    }
+                    job = run_database_import(
+                        db,
+                        tenant_id,
+                        user_id,
+                        integration,
+                        mapping,
+                        "purchase_request",
+                        100,
+                        {parsed.hostname},
+                        "ETL_SOURCE_SECRET_",
+                        secret_name,
+                        "disable",
+                        None,
+                        allow_private_hosts={parsed.hostname},
+                    )
+                    assert job.status == "completed", job.error_summary
+                    assert job.inserted_rows == 1
 
-    with psycopg.connect(db_url) as connection:
+                    repeated = run_database_import(
+                        db,
+                        tenant_id,
+                        user_id,
+                        integration,
+                        mapping,
+                        "purchase_request",
+                        100,
+                        {parsed.hostname},
+                        "ETL_SOURCE_SECRET_",
+                        secret_name,
+                        "disable",
+                        None,
+                        allow_private_hosts={parsed.hostname},
+                    )
+                    assert repeated.status == "completed"
+                    assert repeated.inserted_rows == 0
+                    assert repeated.skipped_rows == 1
+                    loaded = db.scalars(
+                        select(BusinessRequest).where(
+                            BusinessRequest.tenant_id == tenant_id,
+                        )
+                    ).all()
+                    assert len(loaded) == 1
+                    assert loaded[0].payload["title"] == "PG Laptop"
+                    assert loaded[0].import_identity_key is not None
+                finally:
+                    db.close()
+                    engine.dispose()
+
+                with psycopg.connect(postgres_url) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            sql.SQL(
+                                "INSERT INTO {} "
+                                "(title, description, amount, currency, "
+                                "external_request_id) "
+                                "VALUES (%s, %s, %s, %s, %s)"
+                            ).format(sql.Identifier("public", source_table)),
+                            (
+                                "Second row",
+                                "Beyond the configured limit",
+                                "1",
+                                "USD",
+                                "request-002",
+                            ),
+                        )
+                with pytest.raises(
+                    ConnectorConfigurationError,
+                    match="exceeds the configured row limit",
+                ):
+                    extract_postgres_table(
+                        config,
+                        {parsed.hostname},
+                        max_rows=1,
+                        **source_settings,
+                        columns=("title",),
+                    )
+
+
+def test_postgres_source_table_cleanup_runs_after_operation_failure(postgres_url):
+    with pytest.raises(RuntimeError, match="intentional import failure"):
+        with temporary_source_table(postgres_url) as table_name:
+            raise RuntimeError("intentional import failure")
+
+    with psycopg.connect(postgres_url) as connection:
         with connection.cursor() as cursor:
-            cursor.execute("DELETE FROM import_jobs WHERE id = %s", (job_id,))
-            cursor.execute("DELETE FROM integrations WHERE id = %s", (UUID(integration_id),))
-            cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_a_id,))
-            cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_b_id,))
             cursor.execute(
-                "SELECT count(*) FROM tenants WHERE id IN (%s,%s)",
-                (tenant_a_id, tenant_b_id),
+                "SELECT to_regclass(%s)",
+                (f"public.{table_name}",),
             )
-            assert cursor.fetchone()[0] == 0
-    app.dependency_overrides.clear()
-    engine.dispose()
+            assert cursor.fetchone()[0] is None
 
 
-def test_real_postgres_tenant_scoped_import_uniqueness_and_rollback():
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL is required for PostgreSQL uniqueness test")
+def test_real_postgres_tenant_isolation_and_cross_tenant_access(
+    postgres_url,
+    postgres_api,
+    monkeypatch,
+):
+    with cleanup_postgres_tenants(postgres_url) as track_tenant:
+        tenant_a = register(
+            postgres_api,
+            f"PG Tenant A {uuid4().hex}",
+            f"a-{uuid4().hex}@etl.example",
+        )
+        if tenant_a.status_code == 201:
+            track_tenant(UUID(tenant_a.json()["user"]["tenant_id"]))
+        tenant_b = register(
+            postgres_api,
+            f"PG Tenant B {uuid4().hex}",
+            f"b-{uuid4().hex}@etl.example",
+        )
+        if tenant_b.status_code == 201:
+            track_tenant(UUID(tenant_b.json()["user"]["tenant_id"]))
+        assert tenant_a.status_code == tenant_b.status_code == 201, (
+            tenant_a.text,
+            tenant_b.text,
+        )
 
-    db_url = os.environ["DATABASE_URL"].replace(
-        "postgresql+psycopg://",
-        "postgresql://",
-    )
-    tenant_id = uuid4()
-    user_id = uuid4()
-    fingerprint = "a" * 64
+        tenant_a_id = UUID(tenant_a.json()["user"]["tenant_id"])
+        tenant_b_id = UUID(tenant_b.json()["user"]["tenant_id"])
 
-    with psycopg.connect(db_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO tenants (id, name, status, created_at) VALUES (%s,%s,%s,now())",
-                (tenant_id, f"Concurrency {tenant_id}", "active"),
-            )
-            cursor.execute(
-                "INSERT INTO users (id, tenant_id, email, password_hash, status, created_at) "
-                "VALUES (%s,%s,%s,%s,%s,now())",
-                (user_id, tenant_id, f"{tenant_id}@example.test", "test-only", "active"),
-            )
+        env_name = f"ETL_SOURCE_SECRET_TENANT_B_{uuid4().hex.upper()}"
+        monkeypatch.setenv(env_name, "test-only-source-password")
+        configure_test_secret(
+            monkeypatch,
+            integrations_routes,
+            tenant_b_id,
+            "warehouse",
+            env_name,
+        )
 
-    try:
-        first = psycopg.connect(db_url)
-        second = psycopg.connect(db_url)
-        first.autocommit = False
-        second.autocommit = False
-        outcomes = []
-        for connection in (first, second):
-            try:
-                with connection.cursor() as cursor:
+        created = postgres_api.post(
+            "/api/v1/integrations",
+            headers=headers(tenant_b),
+            json={
+                "name": f"Tenant B Source {uuid4().hex}",
+                "provider": "postgresql",
+                "secret_reference": "warehouse",
+                "config": {
+                    "host": "db",
+                    "database": "m3_test",
+                    "username": "readonly",
+                    "table": "public.purchase_requests",
+                },
+            },
+        )
+        assert created.status_code == 201
+        integration_id = created.json()["id"]
+
+        with psycopg.connect(postgres_url) as connection:
+            with connection.cursor() as cursor:
+                job_id = uuid4()
+                cursor.execute(
+                    """
+                    INSERT INTO import_jobs (
+                        id, tenant_id, created_by, source_type, source_name, status,
+                        mapping, request_type, source_metadata, total_rows, valid_rows,
+                        inserted_rows, skipped_rows, rejected_rows, error_summary,
+                        started_at, created_at, updated_at
+                    )
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                            now(),now(),now())
+                    """,
+                    (
+                        job_id,
+                        tenant_b_id,
+                        UUID(tenant_b.json()["user"]["id"]),
+                        "csv",
+                        "tenant-b.csv",
+                        "pending",
+                        "{}",
+                        "purchase_request",
+                        "{}",
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        "{}",
+                    ),
+                )
+
+        headers_a = headers(tenant_a)
+        headers_b = headers(tenant_b)
+        assert postgres_api.get(
+            "/api/v1/imports",
+            headers=headers_a,
+        ).json() == []
+        assert len(postgres_api.get(
+            "/api/v1/imports",
+            headers=headers_b,
+        ).json()) == 1
+        assert postgres_api.get(
+            f"/api/v1/imports/{job_id}",
+            headers=headers_a,
+        ).status_code == 404
+        assert postgres_api.get(
+            f"/api/v1/imports/{job_id}/errors",
+            headers=headers_a,
+        ).status_code == 404
+        assert postgres_api.post(
+            f"/api/v1/imports/{job_id}/retry",
+            headers=headers_a,
+        ).status_code == 404
+        assert postgres_api.post(
+            f"/api/v1/imports/{job_id}/cancel",
+            headers=headers_a,
+        ).status_code == 404
+        assert postgres_api.get(
+            f"/api/v1/integrations/{integration_id}",
+            headers=headers_a,
+        ).status_code == 404
+        assert postgres_api.post(
+            f"/api/v1/integrations/{integration_id}/test",
+            headers=headers_a,
+        ).status_code == 404
+        assert postgres_api.post(
+            "/api/v1/imports",
+            headers=headers_a,
+            data={
+                "request_type": "purchase_request",
+                "integration_id": integration_id,
+            },
+        ).status_code == 404
+
+
+def test_real_postgres_tenant_scoped_import_uniqueness_and_rollback(postgres_url):
+    barrier = threading.Barrier(2)
+    identity_key = "a" * 64
+
+    def competing_insert(tenant_id, user_id):
+        connection = psycopg.connect(postgres_url)
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '5000ms'")
+                barrier.wait(timeout=3)
+                try:
                     cursor.execute(
                         """
                         INSERT INTO business_requests (
                             id, tenant_id, submitted_by, request_type, status,
-                            payload, import_fingerprint, created_at, updated_at
-                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,now(),now())
+                            payload, import_identity_key, created_at, updated_at
+                        )
+                        VALUES (
+                            %s,%s,%s,'financial_transaction','submitted',
+                            '{}'::jsonb,%s,now(),now()
+                        )
                         """,
-                        (
-                            uuid4(),
-                            tenant_id,
-                            user_id,
-                            "purchase_request",
-                            "submitted",
-                            '{"title":"Concurrent"}',
-                            fingerprint,
-                        ),
+                        (uuid4(), tenant_id, user_id, identity_key),
                     )
-                connection.commit()
-                outcomes.append("inserted")
-            except psycopg.errors.UniqueViolation:
-                connection.rollback()
-                outcomes.append("skipped")
-        first.close()
-        second.close()
-        assert sorted(outcomes) == ["inserted", "skipped"]
-    finally:
-        with psycopg.connect(db_url) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
+                    connection.commit()
+                    return "inserted"
+                except psycopg.errors.UniqueViolation as error:
+                    constraint = error.diag.constraint_name
+                    connection.rollback()
+                    if constraint != (
+                        "uq_business_requests_tenant_type_import_identity"
+                    ):
+                        raise
+                    return "duplicate"
+        finally:
+            connection.close()
+
+    with postgres_tenant(postgres_url, "Concurrent tenant A") as (
+        tenant_a,
+        user_a,
+    ):
+        with postgres_tenant(postgres_url, "Concurrent tenant B") as (
+            tenant_b,
+            user_b,
+        ):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(competing_insert, tenant_a, user_a)
+                    for _ in range(2)
+                ]
+                outcomes = [future.result(timeout=8) for future in futures]
+            assert sorted(outcomes) == ["duplicate", "inserted"]
+
+            def insert_other_scope(tenant_id, user_id, request_type):
+                with psycopg.connect(postgres_url) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            INSERT INTO business_requests (
+                                id, tenant_id, submitted_by, request_type, status,
+                                payload, import_identity_key, created_at, updated_at
+                            )
+                            VALUES (%s,%s,%s,%s,'submitted','{}'::jsonb,%s,now(),now())
+                            """,
+                            (
+                                uuid4(),
+                                tenant_id,
+                                user_id,
+                                request_type,
+                                identity_key,
+                            ),
+                        )
+
+            insert_other_scope(tenant_b, user_b, "financial_transaction")
+            insert_other_scope(tenant_a, user_a, "purchase_request")
+            with psycopg.connect(postgres_url) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT count(*) FROM business_requests
+                        WHERE import_identity_key = %s
+                        """,
+                        (identity_key,),
+                    )
+                    assert cursor.fetchone()[0] == 3
 
 
-def test_real_postgres_partial_load_invalid_duplicate_and_retry():
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL is required for PostgreSQL partial-load test")
-
-    db_url = os.environ["DATABASE_URL"].replace(
-        "postgresql+psycopg://",
-        "postgresql://",
-    )
-    tenant_id = uuid4()
-    user_id = uuid4()
-
-    with psycopg.connect(db_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO tenants (id, name, status, created_at) VALUES (%s,%s,%s,now())",
-                (tenant_id, f"Partial Load {tenant_id}", "active"),
-            )
-            cursor.execute(
-                "INSERT INTO users (id, tenant_id, email, password_hash, status, created_at) "
-                "VALUES (%s,%s,%s,%s,%s,now())",
-                (user_id, tenant_id, f"{tenant_id}@example.com", "test-only", "active"),
-            )
-
-    engine = create_engine(db_url)
-    SessionForLoad = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    db = SessionForLoad()
+def test_real_postgres_identical_events_without_identity_are_retained(postgres_url):
     from backend.app.data_ingestion.service import run_csv_import
     from backend.app.models import BusinessRequest
 
     content = (
-        b"title,description,amount,currency\n"
-        b"Valid Request,Valid description,100,USD\n"
-        b",Missing title,200,USD\n"
+        b"title,description\n"
+        b"Same event,Same event description\n"
+        b"Same event,Same event description\n"
     )
-    job = run_csv_import(
-        db,
+    with postgres_tenant(postgres_url, "No identity events") as (
         tenant_id,
         user_id,
-        "partial.csv",
-        content,
-        {"title": "title", "description": "description", "amount": "amount", "currency": "currency"},
-        "purchase_request",
-        100,
-    )
-    assert job.status == "completed_with_errors"
-    assert job.inserted_rows == 1
-    assert job.rejected_rows == 1
+    ):
+        engine = create_engine(postgres_url)
+        db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+        try:
+            job = run_csv_import(
+                db,
+                tenant_id,
+                user_id,
+                "identical.csv",
+                content,
+                {"title": "title", "description": "description"},
+                "operational_issue",
+                100,
+            )
+            assert job.status == "completed"
+            assert job.inserted_rows == 2
+            assert job.skipped_rows == 0
+            loaded = db.scalars(
+                select(BusinessRequest).where(
+                    BusinessRequest.tenant_id == tenant_id,
+                )
+            ).all()
+            assert len(loaded) == 2
+            assert all(item.import_identity_key is None for item in loaded)
+        finally:
+            db.close()
+            engine.dispose()
 
-    retry = run_csv_import(
-        db,
+
+def test_real_postgres_natural_identity_is_tenant_scoped(postgres_url):
+    from backend.app.data_ingestion.service import run_csv_import
+    from backend.app.models import BusinessRequest
+
+    content = (
+        b"external_id,title,description\n"
+        b"txn-100,Payment,Vendor payment\n"
+    )
+    mapping = {
+        "external_id": "external_transaction_id",
+        "title": "title",
+        "description": "description",
+    }
+    with postgres_tenant(postgres_url, "Identity tenant A") as (
+        tenant_a,
+        user_a,
+    ):
+        with postgres_tenant(postgres_url, "Identity tenant B") as (
+            tenant_b,
+            user_b,
+        ):
+            engine = create_engine(postgres_url)
+            session_factory = sessionmaker(
+                bind=engine,
+                autoflush=False,
+                autocommit=False,
+            )
+            try:
+                db = session_factory()
+                first = run_csv_import(
+                    db,
+                    tenant_a,
+                    user_a,
+                    "first.csv",
+                    content,
+                    mapping,
+                    "financial_transaction",
+                    100,
+                )
+                repeated = run_csv_import(
+                    db,
+                    tenant_a,
+                    user_a,
+                    "repeat.csv",
+                    content,
+                    mapping,
+                    "financial_transaction",
+                    100,
+                )
+                other_tenant = run_csv_import(
+                    db,
+                    tenant_b,
+                    user_b,
+                    "other-tenant.csv",
+                    content,
+                    mapping,
+                    "financial_transaction",
+                    100,
+                )
+                assert first.inserted_rows == 1
+                assert repeated.inserted_rows == 0
+                assert repeated.skipped_rows == 1
+                assert other_tenant.inserted_rows == 1
+
+                category_content = (
+                    b"external_id,title,description\n"
+                    b"txn-100,Complaint,Customer complaint\n"
+                )
+                other_category = run_csv_import(
+                    db,
+                    tenant_a,
+                    user_a,
+                    "other-category.csv",
+                    category_content,
+                    {
+                        "external_id": "external_ticket_id",
+                        "title": "title",
+                        "description": "description",
+                    },
+                    "customer_complaint",
+                    100,
+                )
+                assert other_category.inserted_rows == 1
+                assert db.scalar(
+                    select(BusinessRequest.id).where(
+                        BusinessRequest.tenant_id == tenant_a,
+                        BusinessRequest.request_type == "customer_complaint",
+                    )
+                ) is not None
+                db.close()
+            finally:
+                engine.dispose()
+
+
+def test_real_postgres_partial_load_invalid_duplicate_and_retry(postgres_url):
+    from backend.app.data_ingestion.service import run_csv_import
+    from backend.app.models import BusinessRequest
+
+    content = (
+        b"external_id,title,description,amount,currency\n"
+        b"invoice-1,Valid Request,Valid description,100,USD\n"
+        b"invoice-2,,Missing title,200,USD\n"
+    )
+    mapping = {
+        "external_id": "external_transaction_id",
+        "title": "title",
+        "description": "description",
+        "amount": "amount",
+        "currency": "currency",
+    }
+    with postgres_tenant(postgres_url, "Partial load") as (
         tenant_id,
         user_id,
-        "partial-retry.csv",
-        content,
-        {"title": "title", "description": "description", "amount": "amount", "currency": "currency"},
-        "purchase_request",
-        100,
-    )
-    assert retry.status == "completed_with_errors"
-    assert retry.inserted_rows == 0
-    assert retry.skipped_rows == 1
-
-    loaded = db.scalars(
-        select(BusinessRequest).where(
-            BusinessRequest.tenant_id == tenant_id,
-        )
-    ).all()
-    assert len(loaded) == 1
-    db.close()
-    engine.dispose()
-
-    with psycopg.connect(db_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
-
-
-def test_postgres_connection_timeout_and_loopback_restriction():
-    started = time.monotonic()
-    with pytest.raises(ConnectorConfigurationError):
-        connector_test(
-            {
-                "host": "127.0.0.1",
-                "port": 1,
-                "database": "warehouse",
-                "username": "readonly",
-                "secret_reference": "ETL_SOURCE_SECRET_TEST",
-                "table": "requests",
-            },
-            {"127.0.0.1"},
-            timeout_seconds=1,
-            allow_private_hosts={"127.0.0.1"},
-        )
-    assert time.monotonic() - started < 3.5
-
-
-def test_real_postgres_loading_failure_rolls_back():
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL is required for PostgreSQL rollback test")
-
-    tenant_id = uuid4()
-    user_id = uuid4()
-    suffix = uuid4().hex
-    trigger_name = f"module3_fail_{suffix}"
-    function_name = f"module3_fail_fn_{suffix}"
-    db_url = os.environ["DATABASE_URL"].replace(
-        "postgresql+psycopg://",
-        "postgresql://",
-    )
-
-    with psycopg.connect(db_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO tenants (id, name, status, created_at) VALUES (%s,%s,%s,now())",
-                (tenant_id, f"Rollback {tenant_id}", "active"),
-            )
-            cursor.execute(
-                "INSERT INTO users (id, tenant_id, email, password_hash, status, created_at) "
-                "VALUES (%s,%s,%s,%s,%s,now())",
-                (user_id, tenant_id, f"{tenant_id}@example.com", "test-only", "active"),
-            )
-
-    with psycopg.connect(db_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                f"""
-                CREATE OR REPLACE FUNCTION {function_name}()
-                RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN
-                    IF NEW.payload->>'title' = 'ROLLBACK_ME' THEN
-                        RAISE EXCEPTION 'intentional module3 rollback test';
-                    END IF;
-                    RETURN NEW;
-                END;
-                $$;
-                """
-            )
-            cursor.execute(
-                f"""
-                CREATE TRIGGER {trigger_name}
-                BEFORE INSERT ON business_requests
-                FOR EACH ROW EXECUTE FUNCTION {function_name}()
-                """
-            )
-
-    try:
-        engine = create_engine(db_url)
-        SessionForRollback = sessionmaker(
+    ):
+        engine = create_engine(postgres_url)
+        session_factory = sessionmaker(
             bind=engine,
             autoflush=False,
             autocommit=False,
         )
-        db = SessionForRollback()
-        from backend.app.data_ingestion.service import run_csv_import
-        from backend.app.models import BusinessRequest
-        job = run_csv_import(
-            db,
-            tenant_id,
-            user_id,
-            "rollback.csv",
-            b"title,description\nROLLBACK_ME,Rollback description\n",
-            {"title": "title", "description": "description"},
-            "purchase_request",
-            100,
-        )
-        assert job.status == "failed"
-        assert db.scalar(
-            select(BusinessRequest).where(
-                BusinessRequest.tenant_id == tenant_id,
+        db = session_factory()
+        try:
+            job = run_csv_import(
+                db,
+                tenant_id,
+                user_id,
+                "partial.csv",
+                content,
+                mapping,
+                "financial_transaction",
+                100,
             )
-        ) is None
-        db.close()
-        engine.dispose()
-    finally:
-        with psycopg.connect(db_url) as connection:
+            assert job.status == "completed_with_errors"
+            assert job.inserted_rows == 1
+            assert job.rejected_rows == 1
+
+            retry = run_csv_import(
+                db,
+                tenant_id,
+                user_id,
+                "partial-retry.csv",
+                content,
+                mapping,
+                "financial_transaction",
+                100,
+                retry_of_id=job.id,
+            )
+            assert retry.retry_of_id == job.id
+            assert retry.status == "completed_with_errors"
+            assert retry.inserted_rows == 0
+            assert retry.skipped_rows == 1
+            assert retry.rejected_rows == 1
+            loaded = db.scalars(
+                select(BusinessRequest).where(
+                    BusinessRequest.tenant_id == tenant_id,
+                )
+            ).all()
+            assert len(loaded) == 1
+        finally:
+            db.close()
+            engine.dispose()
+
+
+def test_real_postgres_non_identity_integrity_failure_is_not_skipped(postgres_url):
+    from sqlalchemy import event
+
+    from backend.app.data_ingestion.service import run_csv_import
+    from backend.app.models import BusinessRequest
+
+    def break_foreign_key(mapper, connection, target):
+        if target.payload.get("title") == "FORCE_FOREIGN_KEY_FAILURE":
+            target.submitted_by = uuid4()
+
+    with postgres_tenant(postgres_url, "Nonduplicate integrity") as (
+        tenant_id,
+        user_id,
+    ):
+        engine = create_engine(postgres_url)
+        db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+        event.listen(BusinessRequest, "before_insert", break_foreign_key)
+        try:
+            job = run_csv_import(
+                db,
+                tenant_id,
+                user_id,
+                "foreign-key.csv",
+                b"title,description\nFORCE_FOREIGN_KEY_FAILURE,Valid description\n",
+                {"title": "title", "description": "description"},
+                "purchase_request",
+                100,
+            )
+            assert job.status == "failed"
+            assert job.skipped_rows == 0
+            assert job.inserted_rows == 0
+            assert db.scalar(
+                select(BusinessRequest.id).where(
+                    BusinessRequest.tenant_id == tenant_id,
+                )
+            ) is None
+        finally:
+            event.remove(BusinessRequest, "before_insert", break_foreign_key)
+            db.close()
+            engine.dispose()
+
+
+def test_real_postgres_trigger_failure_rolls_back_and_cleans_up(postgres_url):
+    from backend.app.data_ingestion.service import run_csv_import
+    from backend.app.models import BusinessRequest
+
+    suffix = uuid4().hex
+    trigger_name = f"m3_fail_{suffix}"
+    function_name = f"m3_fail_fn_{suffix}"
+    trigger_identifier = sql.Identifier(trigger_name)
+    function_identifier = sql.Identifier("public", function_name)
+
+    with postgres_tenant(postgres_url, "Rollback") as (tenant_id, user_id):
+        created_trigger = False
+        engine = create_engine(postgres_url)
+        db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+        try:
+            with psycopg.connect(postgres_url) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        sql.SQL(
+                            """
+                            CREATE FUNCTION {}() RETURNS trigger
+                            LANGUAGE plpgsql AS $$
+                            BEGIN
+                                IF NEW.payload->>'title' = 'ROLLBACK_ME' THEN
+                                    RAISE EXCEPTION 'intentional isolated test failure';
+                                END IF;
+                                RETURN NEW;
+                            END;
+                            $$
+                            """
+                        ).format(function_identifier)
+                    )
+                    cursor.execute(
+                        sql.SQL(
+                            "CREATE TRIGGER {} BEFORE INSERT ON business_requests "
+                            "FOR EACH ROW EXECUTE FUNCTION {}()"
+                        ).format(trigger_identifier, function_identifier)
+                    )
+            created_trigger = True
+
+            job = run_csv_import(
+                db,
+                tenant_id,
+                user_id,
+                "rollback.csv",
+                b"title,description\nROLLBACK_ME,Rollback description\n",
+                {"title": "title", "description": "description"},
+                "purchase_request",
+                100,
+            )
+            assert job.status == "failed"
+            assert job.inserted_rows == 0
+            assert job.skipped_rows == 0
+            assert db.scalar(
+                select(BusinessRequest.id).where(
+                    BusinessRequest.tenant_id == tenant_id,
+                )
+            ) is None
+        finally:
+            db.close()
+            engine.dispose()
+            if created_trigger:
+                with psycopg.connect(postgres_url) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            sql.SQL(
+                                "DROP TRIGGER IF EXISTS {} ON business_requests"
+                            ).format(trigger_identifier)
+                        )
+                        cursor.execute(
+                            sql.SQL("DROP FUNCTION IF EXISTS {}()").format(
+                                function_identifier
+                            )
+                        )
+
+
+def test_real_postgres_retry_requires_upload_and_is_concurrency_safe(
+    postgres_url,
+    postgres_api,
+):
+    from backend.app.models import BusinessRequest, ImportJob
+
+    with cleanup_postgres_tenants(postgres_url) as track_tenant:
+        registration = register(
+            postgres_api,
+            f"Retry tenant {uuid4().hex}",
+            f"retry-{uuid4().hex}@etl.example",
+        )
+        assert registration.status_code == 201, registration.text
+        tenant_id = UUID(registration.json()["user"]["tenant_id"])
+        user_id = UUID(registration.json()["user"]["id"])
+        track_tenant(tenant_id)
+        auth = headers(registration)
+        failed_job_id = uuid4()
+        with psycopg.connect(postgres_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"DROP TRIGGER IF EXISTS {trigger_name} ON business_requests"
+                    """
+                    INSERT INTO import_jobs (
+                        id, tenant_id, created_by, source_type, source_name, status,
+                        mapping, request_type, source_metadata, total_rows, valid_rows,
+                        inserted_rows, skipped_rows, rejected_rows, error_summary,
+                        started_at, completed_at, created_at, updated_at
+                    )
+                    VALUES (%s,%s,%s,'csv','failed.csv','failed','{}','purchase_request',
+                            '{}',1,0,0,0,0,'{}',now(),now(),now(),now())
+                    """,
+                    (
+                        failed_job_id,
+                        tenant_id,
+                        user_id,
+                    ),
                 )
-                cursor.execute(f"DROP FUNCTION IF EXISTS {function_name}()")
-                cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
+
+        missing_upload = postgres_api.post(
+            f"/api/v1/imports/{failed_job_id}/retry",
+            headers=auth,
+        )
+        assert missing_upload.status_code == 422
+        assert missing_upload.json()["detail"] == (
+            "Retry requires a replacement CSV upload"
+        )
+
+        content = (
+            b"external_id,title,description\n"
+            b"retry-001,Retry request,Retry description\n"
+        )
+        mapping = json.dumps({
+            "external_id": "external_request_id",
+            "title": "title",
+            "description": "description",
+        })
+        invalid_category = postgres_api.post(
+            f"/api/v1/imports/{failed_job_id}/retry",
+            headers=auth,
+            files={
+                "file": (
+                    "replacement.csv",
+                    io.BytesIO(content),
+                    "text/csv",
+                ),
+            },
+            data={
+                "request_type": "not_a_request_category",
+                "mapping": mapping,
+            },
+        )
+        assert invalid_category.status_code == 422
+        assert "request_type must be one of" in invalid_category.json()["detail"]
+
+        def retry_once():
+            return postgres_api.post(
+                f"/api/v1/imports/{failed_job_id}/retry",
+                headers=auth,
+                files={
+                    "file": (
+                        "replacement.csv",
+                        io.BytesIO(content),
+                        "text/csv",
+                    ),
+                },
+                data={
+                    "request_type": "purchase_request",
+                    "mapping": mapping,
+                },
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: retry_once(), range(2)))
+        assert [response.status_code for response in responses] == [200, 200]
+        reports = [response.json() for response in responses]
+        assert reports[0]["id"] == reports[1]["id"]
+        assert reports[0]["retry_of_id"] == str(failed_job_id)
+
+        with psycopg.connect(postgres_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT count(*) FROM import_jobs WHERE retry_of_id = %s",
+                    (failed_job_id,),
+                )
+                assert cursor.fetchone()[0] == 1
+        engine = create_engine(postgres_url)
+        db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+        try:
+            requests = db.scalars(
+                select(BusinessRequest).where(
+                    BusinessRequest.tenant_id == tenant_id,
+                )
+            ).all()
+            assert len(requests) == 1
+            retry_job = db.get(ImportJob, UUID(reports[0]["id"]))
+            assert retry_job.status == "completed"
+        finally:
+            db.close()
+            engine.dispose()
+
+
+def test_real_postgres_cancelled_job_cannot_be_retried(
+    postgres_url,
+    postgres_api,
+):
+    with cleanup_postgres_tenants(postgres_url) as track_tenant:
+        registration = register(
+            postgres_api,
+            f"Cancelled tenant {uuid4().hex}",
+            f"cancel-{uuid4().hex}@etl.example",
+        )
+        assert registration.status_code == 201, registration.text
+        tenant_id = UUID(registration.json()["user"]["tenant_id"])
+        user_id = UUID(registration.json()["user"]["id"])
+        track_tenant(tenant_id)
+        job_id = uuid4()
+        with psycopg.connect(postgres_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO import_jobs (
+                        id, tenant_id, created_by, source_type, source_name, status,
+                        mapping, request_type, source_metadata, total_rows, valid_rows,
+                        inserted_rows, skipped_rows, rejected_rows, error_summary,
+                        started_at, created_at, updated_at
+                    )
+                    VALUES (%s,%s,%s,'csv','pending.csv','pending','{}',
+                            'purchase_request','{}',0,0,0,0,0,'{}',now(),now(),now())
+                    """,
+                    (job_id, tenant_id, user_id),
+                )
+
+        auth = headers(registration)
+        cancelled = postgres_api.post(
+            f"/api/v1/imports/{job_id}/cancel",
+            headers=auth,
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["status"] == "cancelled"
+        retry = postgres_api.post(
+            f"/api/v1/imports/{job_id}/retry",
+            headers=auth,
+            files={
+                "file": (
+                    "replacement.csv",
+                    io.BytesIO(b"title,description\nA,B\n"),
+                    "text/csv",
+                ),
+            },
+        )
+        assert retry.status_code == 409
+        assert postgres_api.get(
+            f"/api/v1/imports/{job_id}",
+            headers=auth,
+        ).json()["status"] == "cancelled"

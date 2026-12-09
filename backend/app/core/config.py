@@ -1,5 +1,6 @@
 
 import math
+import re
 from functools import lru_cache
 
 from pydantic import Field, model_validator
@@ -54,7 +55,7 @@ class Settings(BaseSettings):
     )
 
     approved_database_hosts: str = Field(
-        default="localhost,db",
+        default="",
         alias="APPROVED_DATABASE_HOSTS",
     )
 
@@ -63,9 +64,24 @@ class Settings(BaseSettings):
         alias="ETL_SOURCE_SECRET_PREFIX",
     )
 
+    source_secret_bindings: str = Field(
+        default="{}",
+        alias="ETL_SOURCE_SECRET_BINDINGS",
+    )
+
     allow_private_database_hosts: str = Field(
         default="",
         alias="ALLOW_PRIVATE_DATABASE_HOSTS",
+    )
+
+    source_sslmode: str = Field(
+        default="verify-full",
+        alias="ETL_SOURCE_SSLMODE",
+    )
+
+    source_sslrootcert: str | None = Field(
+        default=None,
+        alias="ETL_SOURCE_SSLROOTCERT",
     )
 
     @model_validator(mode="after")
@@ -108,6 +124,16 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "JWT_SECRET_KEY must not contain a sequential pattern."
+            )
+
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*_", self.source_secret_prefix):
+            raise ValueError(
+                "ETL_SOURCE_SECRET_PREFIX must be a non-empty uppercase "
+                "environment-variable prefix ending in an underscore."
+            )
+        if self.source_sslmode not in {"verify-full", "disable"}:
+            raise ValueError(
+                "ETL_SOURCE_SSLMODE must be verify-full or disable."
             )
 
         return self

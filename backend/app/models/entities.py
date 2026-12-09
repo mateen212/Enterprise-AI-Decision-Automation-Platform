@@ -23,6 +23,9 @@ from backend.app.db.base import Base
 
 
 JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
+BUSINESS_REQUEST_IDENTITY_INDEX = (
+    "uq_business_requests_tenant_type_import_identity"
+)
 
 
 def utcnow():
@@ -250,6 +253,13 @@ class BusinessRequest(Base):
             "import_fingerprint",
             unique=True,
         ),
+        Index(
+            BUSINESS_REQUEST_IDENTITY_INDEX,
+            "tenant_id",
+            "request_type",
+            "import_identity_key",
+            unique=True,
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -286,6 +296,11 @@ class BusinessRequest(Base):
     )
 
     import_fingerprint: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    import_identity_key: Mapped[str | None] = mapped_column(
         String(64),
         nullable=True,
     )
@@ -1137,6 +1152,11 @@ class ImportJob(Base):
             "id",
             name="uq_import_jobs_tenant_id",
         ),
+        UniqueConstraint(
+            "tenant_id",
+            "retry_of_id",
+            name="uq_import_jobs_tenant_retry_of",
+        ),
         ForeignKeyConstraint(
             ["tenant_id"],
             ["tenants.id"],
@@ -1150,6 +1170,11 @@ class ImportJob(Base):
             ["tenant_id", "integration_id"],
             ["integrations.tenant_id", "integrations.id"],
             ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "retry_of_id"],
+            ["import_jobs.tenant_id", "import_jobs.id"],
+            ondelete="CASCADE",
         ),
         Index(
             "ix_import_jobs_tenant_status",
@@ -1171,6 +1196,7 @@ class ImportJob(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     integration_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    retry_of_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     source_type: Mapped[str] = mapped_column(String(30), nullable=False)
     source_name: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")

@@ -1,17 +1,16 @@
 import os
 import tempfile
 import uuid
-from datetime import timezone
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from backend.app.data_ingestion.csv_etl import extract_csv, transform_and_validate
-from backend.app.integrations.postgres_connector import extract_postgres_table
-from backend.app.data_ingestion.lifecycle import (
-    InvalidImportTransition,
-    transition_import,
+from backend.app.data_ingestion.csv_etl import (
+    count_rejected_rows,
+    extract_csv,
+    transform_and_validate,
 )
+from backend.app.integrations.postgres_connector import extract_postgres_table
+from backend.app.data_ingestion.lifecycle import transition_import
 from backend.app.models import (
     AuditLog,
     BusinessRequest,
@@ -19,12 +18,56 @@ from backend.app.models import (
     ImportJob,
     Integration,
 )
-from backend.app.models.entities import utcnow
+from backend.app.models.entities import (
+    BUSINESS_REQUEST_IDENTITY_INDEX,
+    utcnow,
+)
+
+
+def _is_identity_uniqueness_conflict(error):
+    original = error.orig
+    diagnostic = getattr(original, "diag", None)
+    if getattr(diagnostic, "constraint_name", None) == (
+        BUSINESS_REQUEST_IDENTITY_INDEX
+    ):
+        return True
+
+    return str(original).lower() == (
+        "unique constraint failed: business_requests.tenant_id, "
+        "business_requests.request_type, "
+        "business_requests.import_identity_key"
+    )
+
+
+def _record_failed_import(db, job, error):
+    db.rollback()
+    job.total_rows = 0
+    job.valid_rows = 0
+    job.inserted_rows = 0
+    job.skipped_rows = 0
+    job.rejected_rows = 0
+    job.status = "failed"
+    job.completed_at = utcnow()
+    job.error_summary = {
+        "total_errors": 1,
+        "message": str(error),
+    }
+    db.add(job)
+    try:
+        db.commit()
+        db.refresh(job)
+    except Exception as persistence_error:
+        db.rollback()
+        raise RuntimeError(
+            "The import failed and its failure status could not be persisted"
+        ) from persistence_error
+    return job
 
 
 def job_report(job):
     return {
         "id": job.id,
+        "retry_of_id": job.retry_of_id,
         "tenant_id": job.tenant_id,
         "source_type": job.source_type,
         "source_name": job.source_name,
@@ -52,7 +95,7 @@ def preview_csv(content, max_rows, mapping, request_type):
         "headers": headers,
         "total_rows": len(rows),
         "valid_rows": len(valid),
-        "rejected_rows": len(errors),
+        "rejected_rows": count_rejected_rows(errors),
         "preview": [item["payload"] for item in valid[:20]],
         "errors": errors[:100],
     }
@@ -67,10 +110,12 @@ def run_csv_import(
     mapping,
     request_type,
     max_rows,
+    retry_of_id=None,
 ):
     job = ImportJob(
         tenant_id=tenant_id,
         created_by=user_id,
+        retry_of_id=retry_of_id,
         source_type="csv",
         source_name=filename,
         mapping=mapping,
@@ -102,28 +147,12 @@ def run_csv_import(
 
         job.total_rows = len(rows)
         job.valid_rows = len(valid)
-        job.rejected_rows = len(errors)
+        job.rejected_rows = count_rejected_rows(errors)
 
         inserted = 0
         skipped = 0
         for item in valid:
-            payload_fingerprint = item["fingerprint"]
-            existing = db.scalars(
-                select(BusinessRequest).where(
-                    BusinessRequest.tenant_id == tenant_id,
-                    BusinessRequest.request_type == request_type,
-                )
-            ).all()
-            duplicate = any(
-                record.payload.get("_import_fingerprint") == payload_fingerprint
-                for record in existing
-            )
-            if duplicate:
-                skipped += 1
-                continue
-
             payload = dict(item["payload"])
-            payload["_import_fingerprint"] = payload_fingerprint
             payload["_source"] = {
                 "import_id": str(job.id),
                 "row_number": item["row_number"],
@@ -137,11 +166,13 @@ def run_csv_import(
                         request_type=request_type,
                         status="submitted",
                         payload=payload,
-                        import_fingerprint=payload_fingerprint,
+                        import_identity_key=item["identity_key"],
                     ))
                     db.flush()
                 inserted += 1
-            except IntegrityError:
+            except IntegrityError as error:
+                if not _is_identity_uniqueness_conflict(error):
+                    raise
                 skipped += 1
 
         for error in errors:
@@ -157,7 +188,7 @@ def run_csv_import(
 
         job.inserted_rows = inserted
         job.skipped_rows = skipped
-        job.rejected_rows = len(errors)
+        job.rejected_rows = count_rejected_rows(errors)
         job.error_summary = {
             "total_errors": len(errors),
             "codes": sorted({
@@ -182,7 +213,7 @@ def run_csv_import(
                 "status": job.status,
                 "source_type": "csv",
                 "inserted_rows": inserted,
-                "rejected_rows": len(errors),
+                "rejected_rows": job.rejected_rows,
             },
             created_at=utcnow(),
         ))
@@ -190,20 +221,7 @@ def run_csv_import(
         db.refresh(job)
         return job
     except Exception as error:
-        db.rollback()
-        db.add(job)
-        try:
-            job.status = "failed"
-            job.completed_at = utcnow()
-            job.error_summary = {
-                "total_errors": 1,
-                "message": str(error),
-            }
-            db.commit()
-            db.refresh(job)
-        except Exception:
-            db.rollback()
-        return job
+        return _record_failed_import(db, job, error)
 
 
 def run_database_import(
@@ -216,6 +234,9 @@ def run_database_import(
     max_rows,
     approved_hosts,
     source_secret_prefix,
+    source_secret_environment_variable,
+    source_sslmode,
+    source_sslrootcert,
     allow_private_hosts=None,
 ):
     job = ImportJob(
@@ -240,8 +261,13 @@ def run_database_import(
         headers, rows = extract_postgres_table(
             integration.config,
             approved_hosts,
+            secret_environment_variable=source_secret_environment_variable,
+            source_secret_prefix=source_secret_prefix,
             max_rows=max_rows,
             allow_private_hosts=allow_private_hosts,
+            sslmode=source_sslmode,
+            sslrootcert=source_sslrootcert,
+            columns=tuple(mapping),
         )
         transition_import(job, "validating")
         valid, errors = transform_and_validate(
@@ -259,22 +285,7 @@ def run_database_import(
         skipped = 0
 
         for item in valid:
-            fingerprint = item["fingerprint"]
-            existing = db.scalars(
-                select(BusinessRequest).where(
-                    BusinessRequest.tenant_id == tenant_id,
-                    BusinessRequest.request_type == request_type,
-                )
-            ).all()
-            if any(
-                record.payload.get("_import_fingerprint") == fingerprint
-                for record in existing
-            ):
-                skipped += 1
-                continue
-
             payload = dict(item["payload"])
-            payload["_import_fingerprint"] = fingerprint
             payload["_source"] = {
                 "import_id": str(job.id),
                 "row_number": item["row_number"],
@@ -289,11 +300,13 @@ def run_database_import(
                         request_type=request_type,
                         status="submitted",
                         payload=payload,
-                        import_fingerprint=fingerprint,
+                        import_identity_key=item["identity_key"],
                     ))
                     db.flush()
                 inserted += 1
-            except IntegrityError:
+            except IntegrityError as error:
+                if not _is_identity_uniqueness_conflict(error):
+                    raise
                 skipped += 1
 
         for error in errors:
@@ -309,7 +322,7 @@ def run_database_import(
 
         job.inserted_rows = inserted
         job.skipped_rows = skipped
-        job.rejected_rows = len(errors)
+        job.rejected_rows = count_rejected_rows(errors)
         job.error_summary = {
             "total_errors": len(errors),
             "codes": sorted({error["error_code"] for error in errors}),
@@ -329,7 +342,7 @@ def run_database_import(
                 "status": job.status,
                 "source_type": "postgresql",
                 "inserted_rows": inserted,
-                "rejected_rows": len(errors),
+                "rejected_rows": job.rejected_rows,
             },
             created_at=utcnow(),
         ))
@@ -337,17 +350,4 @@ def run_database_import(
         db.refresh(job)
         return job
     except Exception as error:
-        db.rollback()
-        job.status = "failed"
-        job.completed_at = utcnow()
-        job.error_summary = {
-            "total_errors": 1,
-            "message": str(error),
-        }
-        db.add(job)
-        try:
-            db.commit()
-            db.refresh(job)
-        except Exception:
-            db.rollback()
-        return job
+        return _record_failed_import(db, job, error)

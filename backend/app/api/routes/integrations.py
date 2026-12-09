@@ -1,4 +1,4 @@
-import os
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,9 +9,13 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import get_settings
 from backend.app.db.session import get_db
 from backend.app.identity.dependencies import get_current_tenant_id, require_roles
+from backend.app.data_ingestion.csv_etl import count_rejected_rows
 from backend.app.integrations.postgres_connector import (
     ConnectorConfigurationError,
+    authorized_secret_environment_variable,
+    resolve_password_with_prefix,
     test_postgres_connection,
+    validate_integration_config,
 )
 from backend.app.models import Integration, User
 
@@ -22,13 +26,25 @@ router = APIRouter(prefix="/api/v1", tags=["Data Integrations"])
 class IntegrationCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     provider: str = "postgresql"
-    secret_reference: str = Field(min_length=1, max_length=500)
+    secret_reference: str = Field(
+        min_length=1,
+        max_length=100,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+    )
     config: dict
 
 
 class SourcePreview(BaseModel):
     request_type: str
     mapping: dict
+
+
+SENSITIVE_CONFIG_KEY = re.compile(
+    r"(?:password|secret|token|credential|connection.?string|"
+    r"database.?url|^dsn$|^url$)",
+    re.IGNORECASE,
+)
+ALLOWED_CONFIG_FIELDS = {"host", "port", "database", "username", "table"}
 
 
 def approved_hosts():
@@ -73,19 +89,41 @@ def create_integration(
             detail="Only the PostgreSQL connector is supported",
         )
     settings = get_settings()
-    if not body.secret_reference.startswith(settings.source_secret_prefix):
+    try:
+        secret_environment_variable = authorized_secret_environment_variable(
+            tenant_id,
+            body.secret_reference,
+            settings.source_secret_bindings,
+            settings.source_secret_prefix,
+        )
+        resolve_password_with_prefix(
+            secret_environment_variable,
+            settings.source_secret_prefix,
+        )
+    except ConnectorConfigurationError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Secret references must use the configured ETL secret prefix",
-        )
-    forbidden = {"password", "secret", "token", "credentials"}
-    if any(key.lower() in forbidden for key in body.config):
+            detail=str(error),
+        ) from error
+    if any(SENSITIVE_CONFIG_KEY.search(str(key)) for key in body.config):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Raw credentials are not allowed in integration configuration",
         )
+    if set(body.config) - ALLOWED_CONFIG_FIELDS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Integration configuration contains unsupported fields",
+        )
     config = dict(body.config)
     config["secret_reference"] = body.secret_reference
+    try:
+        validate_integration_config(config, approved_hosts())
+    except ConnectorConfigurationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
     integration = Integration(
         tenant_id=tenant_id,
         name=body.name,
@@ -145,11 +183,22 @@ def test_integration(
     )
     if integration is None:
         raise HTTPException(status_code=404, detail="Integration not found")
+    settings = get_settings()
     try:
+        secret_environment_variable = authorized_secret_environment_variable(
+            tenant_id,
+            integration.secret_reference,
+            settings.source_secret_bindings,
+            settings.source_secret_prefix,
+        )
         result = test_postgres_connection(
             integration.config,
             approved_hosts(),
+            secret_environment_variable=secret_environment_variable,
+            source_secret_prefix=settings.source_secret_prefix,
             allow_private_hosts=private_database_hosts(),
+            sslmode=settings.source_sslmode,
+            sslrootcert=settings.source_sslrootcert,
         )
     except ConnectorConfigurationError as error:
         raise HTTPException(
@@ -184,6 +233,13 @@ def preview_integration(
             detail="A controlled table must be configured",
         )
     try:
+        settings = get_settings()
+        secret_environment_variable = authorized_secret_environment_variable(
+            tenant_id,
+            integration.secret_reference,
+            settings.source_secret_bindings,
+            settings.source_secret_prefix,
+        )
         from backend.app.integrations.postgres_connector import extract_postgres_table
         from backend.app.data_ingestion.csv_etl import (
             canonical_request_type,
@@ -193,8 +249,13 @@ def preview_integration(
         headers, rows = extract_postgres_table(
             integration.config,
             approved_hosts(),
+            secret_environment_variable=secret_environment_variable,
+            source_secret_prefix=settings.source_secret_prefix,
             max_rows=20,
             allow_private_hosts=private_database_hosts(),
+            sslmode=settings.source_sslmode,
+            sslrootcert=settings.source_sslrootcert,
+            columns=tuple(body.mapping),
         )
         valid, errors = transform_and_validate(
             headers,
@@ -217,7 +278,7 @@ def preview_integration(
         "table": table,
         "total_rows": len(rows),
         "valid_rows": len(valid),
-        "rejected_rows": len(errors),
+        "rejected_rows": count_rejected_rows(errors),
         "preview": [item["payload"] for item in valid[:20]],
         "errors": errors[:100],
     }
