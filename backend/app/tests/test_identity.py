@@ -1,0 +1,216 @@
+import pytest
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.app.db.base import Base
+from backend.app.db.session import get_db
+from backend.app.main import app
+import backend.app.models  # noqa: F401
+from backend.app.core.config import Settings
+from backend.app.identity import router as identity_router
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(
+        identity_router,
+        "get_settings",
+        lambda: SimpleNamespace(allow_tenant_registration=True),
+    )
+    engine = create_engine(
+        "sqlite+pysqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    Base.metadata.create_all(bind=engine)
+
+    TestingSessionLocal = sessionmaker(
+        bind=engine,
+        autoflush=False,
+        autocommit=False,
+    )
+
+    def override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    with TestClient(app) as test_client:
+        yield test_client
+
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
+
+def register_company(client, tenant_name, email, password):
+    return client.post(
+        "/api/v1/auth/register",
+        json={
+            "tenant_name": tenant_name,
+            "email": email,
+            "password": password,
+        },
+    )
+
+
+def test_register_and_authenticated_profile(client):
+    response = register_company(
+        client,
+        "Company Alpha",
+        "admin@example.com",
+        "StrongPassword123!",
+    )
+
+    assert response.status_code == 201
+
+    result = response.json()
+
+    assert result["user"]["email"] == "admin@example.com"
+    assert result["user"]["status"] == "active"
+    assert result["token_type"] == "bearer"
+
+    token = result["access_token"]
+
+    profile = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert profile.status_code == 200
+
+    profile_data = profile.json()
+
+    assert profile_data["tenant_id"] == result["user"]["tenant_id"]
+    assert profile_data["id"] == result["user"]["id"]
+    assert "admin" in profile_data["roles"]
+
+
+def test_login_requires_correct_tenant_and_password(client):
+    registration = register_company(
+        client,
+        "Company Beta",
+        "user@example.com",
+        "StrongPassword123!",
+    )
+
+    tenant_id = registration.json()["user"]["tenant_id"]
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "tenant_id": tenant_id,
+            "email": "user@example.com",
+            "password": "StrongPassword123!",
+        },
+    )
+
+    assert login.status_code == 200
+
+    invalid_login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "tenant_id": tenant_id,
+            "email": "user@example.com",
+            "password": "WrongPassword123!",
+        },
+    )
+
+    assert invalid_login.status_code == 401
+
+
+def test_same_email_can_belong_to_different_tenants(client):
+    first = register_company(
+        client,
+        "Company One",
+        "shared@example.com",
+        "StrongPassword123!",
+    )
+
+    second = register_company(
+        client,
+        "Company Two",
+        "shared@example.com",
+        "AnotherStrongPassword123!",
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_user = first.json()["user"]
+    second_user = second.json()["user"]
+
+    assert first_user["tenant_id"] != second_user["tenant_id"]
+    assert first_user["id"] != second_user["id"]
+
+    first_profile = client.get(
+        "/api/v1/auth/me",
+        headers={
+            "Authorization": f"Bearer {first.json()['access_token']}"
+        },
+        params={"tenant_id": second_user["tenant_id"]},
+    )
+
+    assert first_profile.status_code == 200
+    assert first_profile.json()["tenant_id"] == first_user["tenant_id"]
+
+
+def test_profile_rejects_missing_or_invalid_token(client):
+    missing = client.get("/api/v1/auth/me")
+
+    assert missing.status_code == 401
+
+    invalid = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+
+    assert invalid.status_code == 401
+
+
+def test_registration_rejects_short_password(client):
+    response = register_company(
+        client,
+        "Company Gamma",
+        "admin@example.com",
+        "short",
+    )
+
+    assert response.status_code == 422
+
+
+def test_registration_can_be_disabled(client, monkeypatch):
+    class DisabledRegistrationSettings:
+        allow_tenant_registration = False
+
+    monkeypatch.setattr(
+        identity_router,
+        "get_settings",
+        lambda: DisabledRegistrationSettings(),
+    )
+
+    response = register_company(
+        client,
+        "Disabled Registration",
+        "disabled@example.com",
+        "StrongPassword123!",
+    )
+
+    assert response.status_code == 403
+
+
+def test_configuration_rejects_placeholder_jwt_secret():
+    with pytest.raises(ValueError):
+        Settings(
+            DATABASE_URL="sqlite+pysqlite://",
+            JWT_SECRET_KEY="replace_with_a_secure_random_secret",
+        )

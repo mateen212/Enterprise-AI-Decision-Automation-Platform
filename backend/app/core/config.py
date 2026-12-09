@@ -25,6 +25,11 @@ class Settings(BaseSettings):
 
     sql_echo: bool = False
 
+    allow_tenant_registration: bool = Field(
+        default=False,
+        alias="ALLOW_TENANT_REGISTRATION",
+    )
+
     jwt_secret_key: str = Field(
         default=DEVELOPMENT_JWT_SECRET,
         alias="JWT_SECRET_KEY",
@@ -40,6 +45,22 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security_settings(self):
+        secret = self.jwt_secret_key.strip().lower()
+        weak_placeholders = (
+            "replace_with",
+            "change-me",
+            "change_before",
+            "secret-key",
+        )
+
+        if (
+            any(marker in secret for marker in weak_placeholders)
+            or len(set(secret)) < 8
+        ):
+            raise ValueError(
+                "JWT_SECRET_KEY must be a unique, secure random secret."
+            )
+
         if (
             self.environment.lower() in {"production", "prod"}
             and self.jwt_secret_key == DEVELOPMENT_JWT_SECRET
