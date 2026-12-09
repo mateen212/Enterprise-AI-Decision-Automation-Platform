@@ -234,6 +234,22 @@ class BusinessRequest(Base):
             "tenant_id",
             "status",
         ),
+        Index(
+            "ix_business_requests_tenant_creator",
+            "tenant_id",
+            "submitted_by",
+        ),
+        Index(
+            "ix_business_requests_tenant_type",
+            "tenant_id",
+            "request_type",
+        ),
+        Index(
+            "uq_business_requests_tenant_import_fingerprint",
+            "tenant_id",
+            "import_fingerprint",
+            unique=True,
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -269,6 +285,11 @@ class BusinessRequest(Base):
         default=dict,
     )
 
+    import_fingerprint: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -298,6 +319,10 @@ class RequestEvent(Base):
                 "business_requests.id",
             ],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "actor_user_id"],
+            ["users.tenant_id", "users.id"],
         ),
         Index(
             "ix_request_events_tenant_request_created",
@@ -339,6 +364,10 @@ class RequestEvent(Base):
         nullable=False,
         default=utcnow,
     )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    previous_state: Mapped[str | None] = mapped_column(String(40))
+    new_state: Mapped[str | None] = mapped_column(String(40))
+    reason: Mapped[str | None] = mapped_column(Text)
 
 
 # --------------------------------------------------
@@ -707,6 +736,45 @@ class MLPrediction(Base):
 # 13. WORKFLOW RUNS
 # --------------------------------------------------
 
+class WorkflowDefinition(Base):
+    __tablename__ = "workflow_definitions"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "id",
+            name="uq_workflow_definitions_tenant_id",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "name",
+            "version",
+            name="uq_workflow_definitions_tenant_name_version",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id"],
+            ["tenants.id"],
+            ondelete="CASCADE",
+        ),
+        Index(
+            "ix_workflow_definitions_tenant_enabled",
+            "tenant_id",
+            "enabled",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    workflow_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    configuration: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
 class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
 
@@ -723,6 +791,13 @@ class WorkflowRun(Base):
                 "business_requests.id",
             ],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "workflow_definition_id"],
+            [
+                "workflow_definitions.tenant_id",
+                "workflow_definitions.id",
+            ],
         ),
         Index(
             "ix_workflow_runs_tenant_status",
@@ -765,6 +840,15 @@ class WorkflowRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
     )
+    workflow_definition_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    current_step: Mapped[str | None] = mapped_column(String(80))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    metadata_json: Mapped[dict] = mapped_column(
+        "metadata",
+        JSON_TYPE,
+        nullable=False,
+        default=dict,
+    )
 
 
 # --------------------------------------------------
@@ -782,6 +866,12 @@ class AgentTask(Base):
                 "workflow_runs.id",
             ],
             ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "workflow_run_id",
+            "task_type",
+            name="uq_agent_tasks_run_step",
         ),
     )
 
@@ -817,6 +907,10 @@ class AgentTask(Base):
         nullable=False,
         default=dict,
     )
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
 
 
 # --------------------------------------------------
@@ -921,6 +1015,11 @@ class ApprovalTask(Base):
                 "users.id",
             ],
         ),
+        Index(
+            "ix_approval_tasks_tenant_status",
+            "tenant_id",
+            "status",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -955,6 +1054,14 @@ class ApprovalTask(Base):
 
     resolved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
+    )
+    comments: Mapped[str | None] = mapped_column(Text)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
     )
 
 
@@ -1003,6 +1110,131 @@ class Integration(Base):
     secret_reference: Mapped[str | None] = mapped_column(
         String(500),
     )
+
+    name: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+        default="Integration",
+    )
+
+    config: Mapped[dict] = mapped_column(
+        JSON_TYPE,
+        nullable=False,
+        default=dict,
+    )
+
+
+# --------------------------------------------------
+# 17A. IMPORT JOBS AND ERRORS
+# --------------------------------------------------
+
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "id",
+            name="uq_import_jobs_tenant_id",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id"],
+            ["tenants.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by"],
+            ["users.tenant_id", "users.id"],
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "integration_id"],
+            ["integrations.tenant_id", "integrations.id"],
+            ondelete="SET NULL",
+        ),
+        Index(
+            "ix_import_jobs_tenant_status",
+            "tenant_id",
+            "status",
+        ),
+        Index(
+            "ix_import_jobs_tenant_created",
+            "tenant_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    integration_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    source_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    mapping: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    request_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    source_metadata: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    valid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    inserted_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rejected_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_summary: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+    )
+
+
+class ImportError(Base):
+    __tablename__ = "import_errors"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "import_id"],
+            ["import_jobs.tenant_id", "import_jobs.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id"],
+            ["tenants.id"],
+            ondelete="CASCADE",
+        ),
+        Index(
+            "ix_import_errors_tenant_import",
+            "tenant_id",
+            "import_id",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    import_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    field_name: Mapped[str | None] = mapped_column(String(200))
+    error_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    explanation: Mapped[str] = mapped_column(Text, nullable=False)
+    source_value: Mapped[str | None] = mapped_column(Text)
 
 
 # --------------------------------------------------

@@ -40,6 +40,34 @@ class Settings(BaseSettings):
         le=1440,
     )
 
+    csv_upload_limit_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        alias="CSV_UPLOAD_LIMIT_BYTES",
+        ge=1024,
+    )
+
+    csv_row_limit: int = Field(
+        default=10_000,
+        alias="CSV_ROW_LIMIT",
+        ge=1,
+        le=1_000_000,
+    )
+
+    approved_database_hosts: str = Field(
+        default="localhost,db",
+        alias="APPROVED_DATABASE_HOSTS",
+    )
+
+    source_secret_prefix: str = Field(
+        default="ETL_SOURCE_SECRET_",
+        alias="ETL_SOURCE_SECRET_PREFIX",
+    )
+
+    allow_private_database_hosts: str = Field(
+        default="",
+        alias="ALLOW_PRIVATE_DATABASE_HOSTS",
+    )
+
     @model_validator(mode="after")
     def validate_security_settings(self):
         secret_bytes = bytes.fromhex(self.jwt_secret_key)

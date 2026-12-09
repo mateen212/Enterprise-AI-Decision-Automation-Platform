@@ -19,6 +19,9 @@ from backend.app.models.entities import (
     Integration,
     AutomationAction,
     AuditLog,
+    ImportJob,
+    ImportError,
+    WorkflowDefinition,
 )
 
 __all__ = [
@@ -42,4 +45,7 @@ __all__ = [
     "Integration",
     "AutomationAction",
     "AuditLog",
+    "ImportJob",
+    "ImportError",
+    "WorkflowDefinition",
 ]
