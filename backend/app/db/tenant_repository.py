@@ -5,9 +5,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.models import (
+    AuditLog,
     BusinessRequest,
     RequestAttachment,
+    RequestStatus,
     User,
+)
+from backend.app.models.entities import utcnow
+from backend.app.requests.status import (
+    ensure_allowed_request_status_transition,
 )
 
 
@@ -27,40 +33,82 @@ def get_tenant_record(
     return db.scalar(statement)
 
 
-def update_tenant_record(
+def transition_business_request_status(
     db: Session,
-    model: type[ModelType],
     tenant_id: UUID,
-    record_id: UUID,
-    **changes,
-) -> ModelType | None:
-    record = get_tenant_record(db, model, tenant_id, record_id)
+    request_id: UUID,
+    next_status: RequestStatus,
+) -> BusinessRequest | None:
+    statement = (
+        select(BusinessRequest)
+        .where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == request_id,
+        )
+        .with_for_update()
+    )
+    request = db.scalar(statement)
 
-    if record is None:
+    if request is None:
         return None
 
-    for field, value in changes.items():
-        if hasattr(record, field):
-            setattr(record, field, value)
+    ensure_allowed_request_status_transition(
+        request.status,
+        next_status,
+    )
+    request.status = next_status.value
 
-    db.commit()
-    db.refresh(record)
-    return record
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    db.refresh(request)
+    return request
 
 
-def delete_tenant_record(
+def delete_business_request(
     db: Session,
-    model: type[ModelType],
     tenant_id: UUID,
-    record_id: UUID,
+    request_id: UUID,
+    actor_user_id: UUID,
 ) -> bool:
-    record = get_tenant_record(db, model, tenant_id, record_id)
+    statement = (
+        select(BusinessRequest)
+        .where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == request_id,
+        )
+        .with_for_update()
+    )
+    request = db.scalar(statement)
 
-    if record is None:
+    if request is None:
         return False
 
-    db.delete(record)
-    db.commit()
+    audit_log = AuditLog(
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        entity_type="business_request",
+        entity_id=request.id,
+        action="deleted",
+        metadata_json={
+            "request_type": request.request_type,
+            "status": request.status,
+        },
+        created_at=utcnow(),
+    )
+
+    try:
+        db.add(audit_log)
+        db.flush()
+        db.delete(request)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     return True
 
 

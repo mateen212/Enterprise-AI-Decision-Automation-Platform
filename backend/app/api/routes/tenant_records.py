@@ -5,21 +5,22 @@ from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
 from backend.app.db.tenant_repository import (
-    delete_tenant_record,
+    delete_business_request,
     get_business_request,
     get_request_attachment,
     get_tenant_user as get_scoped_tenant_user,
-    update_tenant_record,
+    transition_business_request_status,
 )
 from backend.app.identity.dependencies import (
     get_current_tenant_id,
     require_roles,
 )
 from backend.app.models import (
-    BusinessRequest,
     RequestAttachment,
+    RequestStatus,
     User,
 )
+from backend.app.requests.status import InvalidRequestStatusTransition
 
 
 router = APIRouter(prefix="/api/v1", tags=["Tenant Records"])
@@ -52,18 +53,23 @@ def get_request(
 @router.patch("/requests/{request_id}")
 def update_request(
     request_id: UUID,
-    status_value: str,
+    status_value: RequestStatus,
     current_user: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
-    request = update_tenant_record(
-        db,
-        BusinessRequest,
-        tenant_id,
-        request_id,
-        status=status_value,
-    )
+    try:
+        request = transition_business_request_status(
+            db,
+            tenant_id,
+            request_id,
+            status_value,
+        )
+    except InvalidRequestStatusTransition as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
 
     if request is None:
         raise HTTPException(
@@ -81,11 +87,11 @@ def delete_request(
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
-    deleted = delete_tenant_record(
+    deleted = delete_business_request(
         db,
-        BusinessRequest,
         tenant_id,
         request_id,
+        current_user.id,
     )
 
     if not deleted:

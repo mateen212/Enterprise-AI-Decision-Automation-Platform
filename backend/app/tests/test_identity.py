@@ -11,6 +11,7 @@ from backend.app.db.session import get_db
 from backend.app.main import app
 import backend.app.models  # noqa: F401
 from backend.app.core.config import Settings
+from backend.app.core.jwt_secret import generate_jwt_secret
 from backend.app.identity import router as identity_router
 
 
@@ -213,4 +214,46 @@ def test_configuration_rejects_placeholder_jwt_secret():
         Settings(
             DATABASE_URL="sqlite+pysqlite://",
             JWT_SECRET_KEY="replace_with_a_secure_random_secret",
+        )
+
+
+def test_generated_secret_is_accepted_in_production():
+    secret = generate_jwt_secret()
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite+pysqlite://",
+        JWT_SECRET_KEY=secret,
+        environment="production",
+    )
+
+    assert len(settings.jwt_secret_key) == 64
+    assert all(character in "0123456789abcdef" for character in secret)
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "0" * 64,
+        "0123456789abcdef" * 4,
+        "000102030405060708090a0b0c0d0e0f"
+        "101112131415161718191a1b1c1d1e1f",
+    ],
+)
+def test_configuration_rejects_predictable_jwt_secrets(secret):
+    with pytest.raises(ValueError):
+        Settings(
+            _env_file=None,
+            DATABASE_URL="sqlite+pysqlite://",
+            JWT_SECRET_KEY=secret,
+            environment="production",
+        )
+
+
+def test_configuration_requires_explicit_jwt_secret(monkeypatch):
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+
+    with pytest.raises(ValueError):
+        Settings(
+            _env_file=None,
+            DATABASE_URL="sqlite+pysqlite://",
         )

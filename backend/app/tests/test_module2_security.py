@@ -6,6 +6,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -15,10 +16,13 @@ import backend.app.identity.service as identity_service
 from backend.app.core.config import get_settings
 from backend.app.db.base import Base
 from backend.app.db.session import get_db
+from backend.app.db.tenant_repository import delete_business_request
 from backend.app.main import app
 from backend.app.models import (
+    AuditLog,
     BusinessRequest,
     RequestAttachment,
+    RequestStatus,
     Role,
     Tenant,
     User,
@@ -330,4 +334,155 @@ def test_duplicate_email_rules(security_db):
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()
+    db.close()
+
+
+def test_request_status_transitions_are_validated(security_db):
+    client, SessionLocal = security_db
+    registration = register(client, "Status Tenant", "status@example.com")
+    db = SessionLocal()
+    user_id = UUID(registration.json()["user"]["id"])
+    tenant_id = UUID(registration.json()["user"]["tenant_id"])
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase",
+        status=RequestStatus.SUBMITTED.value,
+        payload={},
+    )
+    db.add(request)
+    db.commit()
+    request_id = str(request.id)
+    db.close()
+
+    headers = auth_headers(registration)
+    invalid = client.patch(
+        f"/api/v1/requests/{request_id}",
+        params={"status_value": RequestStatus.COMPLETED.value},
+        headers=headers,
+    )
+    assert invalid.status_code == 409
+
+    valid = client.patch(
+        f"/api/v1/requests/{request_id}",
+        params={"status_value": RequestStatus.IN_REVIEW.value},
+        headers=headers,
+    )
+    assert valid.status_code == 200
+    assert valid.json()["status"] == RequestStatus.IN_REVIEW.value
+
+    next_valid = client.patch(
+        f"/api/v1/requests/{request_id}",
+        params={"status_value": RequestStatus.APPROVED.value},
+        headers=headers,
+    )
+    assert next_valid.status_code == 200
+
+    unknown = client.patch(
+        f"/api/v1/requests/{request_id}",
+        params={"status_value": "not_a_status"},
+        headers=headers,
+    )
+    assert unknown.status_code == 422
+
+
+def test_request_deletion_writes_tenant_scoped_audit(security_db):
+    client, SessionLocal = security_db
+    registration = register(client, "Audit Tenant", "audit@example.com")
+    db = SessionLocal()
+    user_id = UUID(registration.json()["user"]["id"])
+    tenant_id = UUID(registration.json()["user"]["tenant_id"])
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase",
+        status=RequestStatus.SUBMITTED.value,
+        payload={},
+    )
+    db.add(request)
+    db.commit()
+    request_id = request.id
+    db.close()
+
+    response = client.delete(
+        f"/api/v1/requests/{request_id}",
+        headers=auth_headers(registration),
+    )
+    assert response.status_code == 200
+
+    db = SessionLocal()
+    assert db.get(BusinessRequest, request_id) is None
+    audit = db.query(AuditLog).filter(
+        AuditLog.entity_id == request_id,
+    ).one()
+    assert audit.tenant_id == tenant_id
+    assert audit.actor_user_id == user_id
+    assert audit.entity_type == "business_request"
+    assert audit.action == "deleted"
+    assert audit.created_at is not None
+    db.close()
+
+
+def test_request_delete_rolls_back_if_delete_fails(security_db):
+    _, SessionLocal = security_db
+    db = SessionLocal()
+    tenant = Tenant(name="Rollback Audit Tenant", status="active")
+    db.add(tenant)
+    db.flush()
+    user = User(
+        tenant_id=tenant.id,
+        email="rollback-audit@example.com",
+        password_hash="test-hash",
+        status="active",
+    )
+    db.add(user)
+    db.flush()
+    request = BusinessRequest(
+        tenant_id=tenant.id,
+        submitted_by=user.id,
+        request_type="purchase",
+        status=RequestStatus.SUBMITTED.value,
+        payload={},
+    )
+    db.add(request)
+    db.commit()
+
+    request_id = request.id
+    tenant_id = tenant.id
+    user_id = user.id
+
+    def fail_when_request_is_deleted(session, flush_context, instances):
+        if any(isinstance(record, BusinessRequest) for record in session.deleted):
+            raise IntegrityError(
+                "DELETE business request",
+                {},
+                RuntimeError("forced delete failure"),
+            )
+
+    event.listen(
+        SessionLocal.class_,
+        "before_flush",
+        fail_when_request_is_deleted,
+    )
+    try:
+        with pytest.raises(IntegrityError):
+            delete_business_request(
+                db,
+                tenant_id,
+                request_id,
+                user_id,
+            )
+    finally:
+        event.remove(
+            SessionLocal.class_,
+            "before_flush",
+            fail_when_request_is_deleted,
+        )
+        db.close()
+
+    db = SessionLocal()
+    assert db.get(BusinessRequest, request_id) is not None
+    assert db.query(AuditLog).filter(
+        AuditLog.entity_id == request_id,
+    ).count() == 0
     db.close()

@@ -1,6 +1,7 @@
 from backend.app.models.entities import (
     Tenant,
     User,
+    RequestStatus,
     Role,
     UserRole,
     BusinessRequest,
@@ -23,6 +24,7 @@ from backend.app.models.entities import (
 __all__ = [
     "Tenant",
     "User",
+    "RequestStatus",
     "Role",
     "UserRole",
     "BusinessRequest",

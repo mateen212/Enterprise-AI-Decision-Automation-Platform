@@ -1,13 +1,9 @@
 
+import math
 from functools import lru_cache
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-
-DEVELOPMENT_JWT_SECRET = (
-    "local-development-only-secret-key-change-before-production"
-)
 
 
 class Settings(BaseSettings):
@@ -31,9 +27,10 @@ class Settings(BaseSettings):
     )
 
     jwt_secret_key: str = Field(
-        default=DEVELOPMENT_JWT_SECRET,
         alias="JWT_SECRET_KEY",
-        min_length=32,
+        min_length=64,
+        max_length=64,
+        pattern=r"^[0-9a-fA-F]{64}$",
     )
 
     jwt_access_token_expire_minutes: int = Field(
@@ -45,28 +42,44 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security_settings(self):
-        secret = self.jwt_secret_key.strip().lower()
-        weak_placeholders = (
-            "replace_with",
-            "change-me",
-            "change_before",
-            "secret-key",
-        )
+        secret_bytes = bytes.fromhex(self.jwt_secret_key)
 
-        if (
-            any(marker in secret for marker in weak_placeholders)
-            or len(set(secret)) < 8
-        ):
+        if len(set(secret_bytes)) < 16:
             raise ValueError(
-                "JWT_SECRET_KEY must be a unique, secure random secret."
+                "JWT_SECRET_KEY must contain at least 16 distinct bytes."
             )
 
-        if (
-            self.environment.lower() in {"production", "prod"}
-            and self.jwt_secret_key == DEVELOPMENT_JWT_SECRET
+        frequencies = {
+            value: secret_bytes.count(value)
+            for value in set(secret_bytes)
+        }
+        entropy = -sum(
+            (count / len(secret_bytes)) * math.log2(count / len(secret_bytes))
+            for count in frequencies.values()
+        )
+
+        if entropy < 4.0:
+            raise ValueError(
+                "JWT_SECRET_KEY has insufficient byte entropy."
+            )
+
+        for period in range(1, len(secret_bytes) // 2 + 1):
+            if len(secret_bytes) % period == 0 and secret_bytes == (
+                secret_bytes[:period] * (len(secret_bytes) // period)
+            ):
+                raise ValueError(
+                    "JWT_SECRET_KEY must not contain a repeated pattern."
+                )
+
+        if all(
+            value == (secret_bytes[0] + index) % 256
+            for index, value in enumerate(secret_bytes)
+        ) or all(
+            value == (secret_bytes[0] - index) % 256
+            for index, value in enumerate(secret_bytes)
         ):
             raise ValueError(
-                "A production JWT_SECRET_KEY must be configured."
+                "JWT_SECRET_KEY must not contain a sequential pattern."
             )
 
         return self

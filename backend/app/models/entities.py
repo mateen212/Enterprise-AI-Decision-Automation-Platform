@@ -42,6 +42,15 @@ class RequestType(str, enum.Enum):
     OPERATIONAL_ISSUE = "operational_issue"
 
 
+class RequestStatus(str, enum.Enum):
+    SUBMITTED = "submitted"
+    IN_REVIEW = "in_review"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    COMPLETED = "completed"
+
+
 # --------------------------------------------------
 # 1. TENANTS
 # --------------------------------------------------
@@ -251,7 +260,7 @@ class BusinessRequest(Base):
     status: Mapped[str] = mapped_column(
         String(40),
         nullable=False,
-        default="submitted",
+        default=RequestStatus.SUBMITTED.value,
     )
 
     payload: Mapped[dict] = mapped_column(
