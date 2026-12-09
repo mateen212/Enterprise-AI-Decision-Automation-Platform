@@ -1,7 +1,9 @@
 import concurrent.futures
+import importlib.util
 import json
 import io
 import os
+from pathlib import Path
 import secrets
 import socket
 import socketserver
@@ -174,6 +176,54 @@ def postgres_tenant(database_url, label="Module 3 test"):
         with psycopg.connect(database_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
+
+
+def load_identity_recovery_migration():
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "migrations"
+        / "versions"
+        / "d3e2f1a4c6b8_module_2_schema_recovery_and_identity_backfill.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "module3_identity_recovery_migration",
+        path,
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load the identity recovery migration")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+def insert_legacy_business_request(
+    cursor,
+    tenant_id,
+    user_id,
+    request_type,
+    payload,
+    request_id=None,
+):
+    request_id = request_id or uuid4()
+    fingerprint = uuid4().hex + uuid4().hex
+    cursor.execute(
+        """
+        INSERT INTO business_requests (
+            id, tenant_id, submitted_by, request_type, status, payload,
+            import_fingerprint, import_identity_key, created_at, updated_at
+        )
+        VALUES (%s,%s,%s,%s,'submitted',%s::jsonb,%s,NULL,now(),now())
+        """,
+        (
+            request_id,
+            tenant_id,
+            user_id,
+            request_type,
+            json.dumps(payload),
+            fingerprint,
+        ),
+    )
+    return request_id, fingerprint
 
 
 @contextmanager
@@ -555,10 +605,8 @@ def test_connector_pins_validated_ip_and_keeps_tls_hostname(monkeypatch):
     secret_name = "ETL_SOURCE_SECRET_TLS_PIN_TEST"
     monkeypatch.setenv(secret_name, "test-only-password")
     monkeypatch.setattr(
-            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
-            lambda *args, **kwargs: [
-                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 5432)),
-            ],
+        "backend.app.integrations.postgres_connector._lookup_host_addresses",
+        lambda host, timeout_seconds=3: ["8.8.8.8"],
     )
     options, _, _ = _connection_options(
             {
@@ -583,21 +631,9 @@ def test_connector_pins_validated_ip_and_keeps_tls_hostname(monkeypatch):
 
 
 def test_resolved_host_policy_covers_ipv4_ipv6_and_mixed_dns(monkeypatch):
-        def records(*addresses):
-            return [
-                (
-                    socket.AF_INET if ":" not in address else socket.AF_INET6,
-                    socket.SOCK_STREAM,
-                    0,
-                    "",
-                    (address, 5432),
-                )
-                for address in addresses
-            ]
-
         monkeypatch.setattr(
-            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
-            lambda *args, **kwargs: records("10.2.3.4"),
+            "backend.app.integrations.postgres_connector._lookup_host_addresses",
+            lambda host, timeout_seconds=3: ["10.2.3.4"],
         )
         with pytest.raises(ConnectorConfigurationError, match="restricted"):
             validate_resolved_host_addresses("private.example")
@@ -607,8 +643,11 @@ def test_resolved_host_policy_covers_ipv4_ipv6_and_mixed_dns(monkeypatch):
         ) == ["10.2.3.4"]
 
         monkeypatch.setattr(
-            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
-            lambda *args, **kwargs: records("8.8.8.8", "169.254.169.254"),
+            "backend.app.integrations.postgres_connector._lookup_host_addresses",
+            lambda host, timeout_seconds=3: [
+                "8.8.8.8",
+                "169.254.169.254",
+            ],
         )
         with pytest.raises(ConnectorConfigurationError, match="metadata"):
             validate_resolved_host_addresses(
@@ -618,11 +657,48 @@ def test_resolved_host_policy_covers_ipv4_ipv6_and_mixed_dns(monkeypatch):
 
         for address in ("127.0.0.1", "::1", "fe80::1"):
             monkeypatch.setattr(
-                "backend.app.integrations.postgres_connector.socket.getaddrinfo",
-                lambda *args, address=address, **kwargs: records(address),
+                "backend.app.integrations.postgres_connector._lookup_host_addresses",
+                lambda host, timeout_seconds=3, address=address: [address],
             )
             with pytest.raises(ConnectorConfigurationError, match="restricted"):
                 validate_resolved_host_addresses(address)
+
+
+def test_dns_resolution_timeout_terminates_lookup_process(monkeypatch):
+    from backend.app.integrations import postgres_connector
+
+    monkeypatch.setattr(
+        postgres_connector,
+        "_DNS_RESOLVER_SCRIPT",
+        "import time; time.sleep(30)",
+    )
+    started = time.monotonic()
+    with pytest.raises(
+        ConnectorConfigurationError,
+        match="host resolution timed out",
+    ):
+        postgres_connector._lookup_host_addresses(
+            "slow.example",
+            timeout_seconds=0.1,
+        )
+    assert time.monotonic() - started < 2
+
+
+def test_dns_resolver_does_not_inherit_source_secrets(monkeypatch):
+    from backend.app.integrations import postgres_connector
+
+    marker = "test-only-source-secret"
+    monkeypatch.setenv("ETL_SOURCE_SECRET_DNS_TEST", marker)
+    monkeypatch.setattr(
+        postgres_connector,
+        "_DNS_RESOLVER_SCRIPT",
+        "import json, os; print(json.dumps([os.getenv("
+        "'ETL_SOURCE_SECRET_DNS_TEST', 'absent')]))",
+    )
+    assert postgres_connector._lookup_host_addresses(
+        "source.example",
+        timeout_seconds=2,
+    ) == ["absent"]
 
 
 def test_connector_connection_error_redacts_source_secret(monkeypatch):
@@ -630,10 +706,8 @@ def test_connector_connection_error_redacts_source_secret(monkeypatch):
         secret_name = "ETL_SOURCE_SECRET_REDACTION_TEST"
         monkeypatch.setenv(secret_name, marker)
         monkeypatch.setattr(
-            "backend.app.integrations.postgres_connector.socket.getaddrinfo",
-            lambda *args, **kwargs: [
-                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 5432))
-            ],
+            "backend.app.integrations.postgres_connector._lookup_host_addresses",
+            lambda host, timeout_seconds=3: ["8.8.8.8"],
         )
         monkeypatch.setattr(
             "backend.app.integrations.postgres_connector.psycopg.connect",
@@ -1377,6 +1451,214 @@ def test_real_postgres_natural_identity_is_tenant_scoped(postgres_url):
                 db.close()
             finally:
                 engine.dispose()
+
+
+def test_real_postgres_legacy_identity_backfill_is_scoped_and_idempotent(
+    postgres_url,
+):
+    from backend.app.data_ingestion.csv_etl import transform_and_validate
+
+    migration = load_identity_recovery_migration()
+    with postgres_tenant(postgres_url, "Backfill tenant A") as (
+        tenant_a,
+        user_a,
+    ):
+        with postgres_tenant(postgres_url, "Backfill tenant B") as (
+            tenant_b,
+            user_b,
+        ):
+            engine = create_engine(postgres_url)
+            try:
+                with psycopg.connect(postgres_url) as connection:
+                    with connection.cursor() as cursor:
+                        purchase_a, fingerprint_a = insert_legacy_business_request(
+                            cursor,
+                            tenant_a,
+                            user_a,
+                            "purchase_request",
+                            {
+                                "title": "Laptop",
+                                "description": "Work laptop",
+                                "external_request_id": " legacy-1 ",
+                            },
+                        )
+                        purchase_b, _ = insert_legacy_business_request(
+                            cursor,
+                            tenant_b,
+                            user_b,
+                            "purchase_request",
+                            {
+                                "title": "Laptop",
+                                "description": "Work laptop",
+                                "external_request_id": "legacy-1",
+                            },
+                        )
+                        complaint, _ = insert_legacy_business_request(
+                            cursor,
+                            tenant_a,
+                            user_a,
+                            "customer_complaint",
+                            {
+                                "title": "Complaint",
+                                "description": "Customer complaint",
+                                "external_ticket_id": "legacy-1",
+                            },
+                        )
+                        vendor_invoice, _ = insert_legacy_business_request(
+                            cursor,
+                            tenant_a,
+                            user_a,
+                            "vendor_invoice",
+                            {
+                                "title": "Invoice",
+                                "description": "Vendor invoice",
+                                "vendor_id": "vendor-1",
+                                "invoice_number": "invoice-1",
+                            },
+                        )
+                        missing_identity, _ = insert_legacy_business_request(
+                            cursor,
+                            tenant_a,
+                            user_a,
+                            "operational_issue",
+                            {
+                                "title": "Incident",
+                                "description": "No external incident id",
+                            },
+                        )
+                        invalid_payload, _ = insert_legacy_business_request(
+                            cursor,
+                            tenant_a,
+                            user_a,
+                            "financial_transaction",
+                            ["not", "an", "object"],
+                        )
+
+                with engine.begin() as connection:
+                    result = migration.backfill_legacy_identity_keys(connection)
+                assert result == {
+                    "backfilled": 4,
+                    "already_present": 0,
+                    "missing": 1,
+                    "invalid": 1,
+                }
+
+                headers_list = [
+                    "external_request_id",
+                    "title",
+                    "description",
+                ]
+                valid, errors = transform_and_validate(
+                    headers_list,
+                    [{
+                        "row_number": 2,
+                        "values": {
+                            "external_request_id": "legacy-1",
+                            "title": "Laptop",
+                            "description": "Work laptop",
+                        },
+                    }],
+                    {
+                        "external_request_id": "external_request_id",
+                        "title": "title",
+                        "description": "description",
+                    },
+                    "purchase_request",
+                )
+                assert not errors
+
+                with psycopg.connect(postgres_url) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            SELECT id, import_identity_key, import_fingerprint
+                            FROM business_requests
+                            WHERE id = ANY(%s)
+                            """,
+                            ([
+                                purchase_a,
+                                purchase_b,
+                                complaint,
+                                vendor_invoice,
+                                missing_identity,
+                                invalid_payload,
+                            ],),
+                        )
+                        loaded = {
+                            row[0]: (row[1], row[2])
+                            for row in cursor.fetchall()
+                        }
+
+                purchase_key = loaded[purchase_a][0]
+                assert purchase_key == valid[0]["identity_key"]
+                assert loaded[purchase_b][0] == purchase_key
+                assert loaded[complaint][0] != purchase_key
+                assert loaded[vendor_invoice][0] is not None
+                assert loaded[missing_identity][0] is None
+                assert loaded[invalid_payload][0] is None
+                assert loaded[purchase_a][1] == fingerprint_a
+
+                with engine.begin() as connection:
+                    rerun = migration.backfill_legacy_identity_keys(connection)
+                assert rerun == {
+                    "backfilled": 0,
+                    "already_present": 4,
+                    "missing": 1,
+                    "invalid": 1,
+                }
+            finally:
+                engine.dispose()
+
+
+def test_real_postgres_legacy_identity_collision_fails_without_updates(
+    postgres_url,
+):
+    from backend.app.models import BusinessRequest
+
+    migration = load_identity_recovery_migration()
+    with postgres_tenant(postgres_url, "Backfill collision") as (
+        tenant_id,
+        user_id,
+    ):
+        engine = create_engine(postgres_url)
+        try:
+            with psycopg.connect(postgres_url) as connection:
+                with connection.cursor() as cursor:
+                    first, _ = insert_legacy_business_request(
+                        cursor,
+                        tenant_id,
+                        user_id,
+                        "financial_transaction",
+                        {
+                            "title": "Payment",
+                            "description": "Vendor payment",
+                            "external_transaction_id": "legacy-duplicate",
+                        },
+                    )
+                    second, _ = insert_legacy_business_request(
+                        cursor,
+                        tenant_id,
+                        user_id,
+                        "financial_transaction",
+                        {
+                            "title": "Payment copy",
+                            "description": "Duplicate legacy payment",
+                            "external_transaction_id": "legacy-duplicate",
+                        },
+                    )
+
+            with engine.begin() as connection:
+                with pytest.raises(RuntimeError, match="identity collisions") as error:
+                    migration.backfill_legacy_identity_keys(connection)
+                expected_ids = ",".join(sorted((str(first), str(second))))
+                assert expected_ids in str(error.value)
+                assert connection.scalars(
+                    select(BusinessRequest.import_identity_key).where(
+                        BusinessRequest.id.in_([first, second])
+                    )
+                ).all() == [None, None]
+        finally:
+            engine.dispose()
 
 
 def test_real_postgres_partial_load_invalid_duplicate_and_retry(postgres_url):

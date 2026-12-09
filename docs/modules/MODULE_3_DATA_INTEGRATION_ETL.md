@@ -50,8 +50,17 @@ with the canonical category. The database enforces uniqueness on
 `(tenant_id, request_type, import_identity_key)`. Repeated natural identities are skipped, not
 overwritten; a duplicate in the same file is treated the same way. Rows with no configured
 identity are not deduplicated, even if their payloads are identical. Existing legacy
-`import_fingerprint` values are retained by the migration but are not used to identify new
-imports.
+`import_fingerprint` values are preserved. The forward recovery migration backfills
+`import_identity_key` from legacy request payloads only when the canonical category and all
+identity fields are verifiable. Rows without a complete supported identity remain unkeyed.
+Duplicate identities within one tenant/category stop the migration with a deterministic report;
+the migration does not merge or delete requests.
+
+The migration also repairs the missing Module 2 baseline without editing the historical
+no-op bridge. It creates the expected objects only when the complete Module 2 set is absent,
+does nothing when the full expected schema matches, and refuses partial or incompatible states.
+The recovery revision is forward-only; its downgrade deliberately fails rather than removing
+business data or schema objects.
 
 Loading is partially successful at the row-validation level: valid, non-duplicate requests
 and row-level errors are committed together. A non-identity database error rolls back all new
@@ -91,8 +100,9 @@ not tenant settings.
 
 The connector sets a read-only transaction and, for imports/tests with a configured table,
 rejects write privileges on that table and database/schema administration privileges.
-`connect_timeout` bounds the PostgreSQL connection attempt; system DNS resolution itself does
-not currently have a separate timeout.
+`connect_timeout` bounds the PostgreSQL connection attempt. DNS resolution runs in a separate
+process with a three-second hard timeout; the resolver process is terminated if it exceeds that
+limit.
 TLS defaults to `verify-full`; `disable` is accepted only for an explicitly trusted private host.
 
 Integrations store a non-secret secret alias. A server-controlled mapping authorizes aliases per

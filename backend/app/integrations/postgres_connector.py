@@ -2,7 +2,8 @@ import ipaddress
 import json
 import os
 import re
-import socket
+import subprocess
+import sys
 
 import psycopg
 from psycopg import sql
@@ -31,6 +32,26 @@ METADATA_HOSTNAMES = {
     "metadata.azure.internal",
     "instance-data.ec2.internal",
 }
+DNS_RESOLUTION_TIMEOUT_SECONDS = 3
+_DNS_RESOLVER_SCRIPT = """
+import json
+import socket
+import sys
+
+try:
+    addresses = {
+        str(record[4][0]).split("%", 1)[0]
+        for record in socket.getaddrinfo(
+            sys.argv[1],
+            None,
+            type=socket.SOCK_STREAM,
+        )
+        if record[4]
+    }
+except OSError:
+    raise SystemExit(2)
+print(json.dumps(sorted(addresses)))
+"""
 
 
 class ConnectorConfigurationError(ValueError):
@@ -141,19 +162,50 @@ def validate_integration_config(config, approved_hosts):
         raise ConnectorConfigurationError("Invalid database port")
 
 
-def validate_resolved_host_addresses(host, allow_private=False):
+def _lookup_host_addresses(host, timeout_seconds=DNS_RESOLUTION_TIMEOUT_SECONDS):
     try:
-        records = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _DNS_RESOLVER_SCRIPT,
+                host,
+            ],
+            capture_output=True,
+            check=False,
+            env={},
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired:
+        raise ConnectorConfigurationError(
+            "Database host resolution timed out"
+        ) from None
+    except OSError:
+        raise ConnectorConfigurationError(
+            "Database host resolver is unavailable"
+        ) from None
+    if result.returncode != 0:
         raise ConnectorConfigurationError(
             "Database host could not be resolved"
         ) from None
+    try:
+        addresses = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise ConnectorConfigurationError(
+            "Database host resolved to invalid data"
+        ) from None
+    if not isinstance(addresses, list) or not all(
+        isinstance(address, str) for address in addresses
+    ):
+        raise ConnectorConfigurationError(
+            "Database host resolved to invalid data"
+        )
+    return addresses
 
-    addresses = {
-        str(record[4][0]).split("%", 1)[0]
-        for record in records
-        if record[4]
-    }
+
+def validate_resolved_host_addresses(host, allow_private=False):
+    addresses = _lookup_host_addresses(host)
     if not addresses:
         raise ConnectorConfigurationError("Database host resolved to no addresses")
 

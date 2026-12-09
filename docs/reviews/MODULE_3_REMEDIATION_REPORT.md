@@ -1,5 +1,10 @@
 # Module 3 Remediation and Verification Report
 
+> Historical status: this report records the pre-recovery findings. The migration-history,
+> legacy identity, and DNS blockers were subsequently addressed and re-tested. See the
+> [final remediation report](./MODULE_3_FINAL_REMEDIATION_REPORT.md) for the current evidence
+> and recommendation.
+
 ## Executive result
 
 **Recommendation: NOT READY TO FREEZE MODULE 3.**

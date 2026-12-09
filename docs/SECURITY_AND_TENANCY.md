@@ -23,7 +23,11 @@ credentials. Never return resolved credentials in API responses or reports.
 
 Source reads use identifier-composed table/column names, parameterized row limits, a read-only
 transaction, and write/admin privilege checks on the configured table and database/schema.
-The import is synchronous;
-the public cancellation endpoint only cancels pending jobs. CSV content is temporary and is not
-retained for retries. DNS lookup duration is not independently bounded by the current connection
-timeout and must be considered when deploying with untrusted or unreliable resolvers.
+DNS lookup runs in a separate process with a three-second hard timeout; the resolver process is
+terminated on timeout. The PostgreSQL `connect_timeout` separately bounds the connection
+attempt. The import is synchronous; the public cancellation endpoint only cancels pending jobs.
+CSV content is temporary and is not retained for retries.
+
+The forward schema-recovery migration backfills natural identities only for supported categories
+with complete string identity fields. Missing or invalid identities remain NULL. Same-tenant,
+same-category collisions block the migration with stable row IDs; no request is merged or deleted.
