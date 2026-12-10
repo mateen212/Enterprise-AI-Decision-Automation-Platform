@@ -24,10 +24,11 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://postgres:test-only@m3-postgres-test-ci:5432/m3_test
       M3_TEST_DATABASE_URL: postgresql+psycopg://postgres:test-only@m3-postgres-test-ci:5432/m3_test
-      JWT_SECRET_KEY: ci-only-not-a-production-secret-0123456789abcdef0123456789abcdef
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: Generate per-run test JWT secret
+        run: echo "JWT_SECRET_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -38,6 +39,8 @@ jobs:
           python -m pip install -r backend/requirements.txt
       - name: Validate dashboard JavaScript
         run: node --check frontend/app.js
+      - name: Validate application settings
+        run: python -c 'from backend.app.core.config import get_settings; get_settings()'
       - name: Upgrade disposable PostgreSQL schema
         run: python -m alembic upgrade head
       - name: Run test suite
