@@ -59,6 +59,10 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _is_valid_payload_hash(value: str | None) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def _audit(
     db: Session,
     tenant_id: UUID,
@@ -78,6 +82,41 @@ def _audit(
             metadata_json=metadata or {},
         )
     )
+
+
+def _reset_request_after_authority_loss(
+    db: Session,
+    tenant_id: UUID,
+    decision: Decision,
+    reason: str,
+    actor_user_id: UUID | None = None,
+    policy_id: UUID | None = None,
+) -> None:
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == decision.request_id,
+        ).with_for_update()
+    )
+    if request is None or request.status not in {
+        RequestStatus.APPROVED.value,
+        RequestStatus.REJECTED.value,
+    }:
+        return
+    previous_state = request.status
+    request.status = RequestStatus.IN_REVIEW.value
+    event_data = {"decision_id": str(decision.id), "reason": reason}
+    if policy_id is not None:
+        event_data["policy_id"] = str(policy_id)
+    db.add(RequestEvent(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        actor_user_id=actor_user_id,
+        event_type="decision_authority_invalidated",
+        event_data=event_data,
+        previous_state=previous_state,
+        new_state=RequestStatus.IN_REVIEW.value,
+    ))
 
 
 def validate_purchase_policy(rules: dict) -> dict:
@@ -314,6 +353,37 @@ def _policy_version_key(version: str) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2) or 0)
 
 
+def _invalidate_policy_authority(
+    db: Session,
+    tenant_id: UUID,
+    policy: Policy,
+    actor_user_id: UUID,
+    now: datetime,
+    status: str,
+) -> None:
+    decisions = db.scalars(
+        select(Decision).where(
+            Decision.tenant_id == tenant_id,
+            Decision.policy_id == policy.id,
+            Decision.authorization_status == "authoritative",
+        ).with_for_update()
+    ).all()
+    for decision in decisions:
+        decision.authorization_status = status
+        if status == "superseded":
+            decision.superseded_at = now
+        else:
+            decision.revoked_at = now
+        _reset_request_after_authority_loss(
+            db,
+            tenant_id,
+            decision,
+            status,
+            actor_user_id,
+            policy_id=policy.id,
+        )
+
+
 def activate_purchase_policy(
     db: Session,
     tenant_id: UUID,
@@ -372,17 +442,8 @@ def activate_purchase_policy(
     if active is not None:
         active.active = False
         active.deactivated_at = now
-        db.execute(
-            Decision.__table__.update()
-            .where(
-                Decision.tenant_id == tenant_id,
-                Decision.policy_id == active.id,
-                Decision.authorization_status == "authoritative",
-            )
-            .values(
-                authorization_status="superseded",
-                superseded_at=now,
-            )
+        _invalidate_policy_authority(
+            db, tenant_id, active, actor_user_id, now, "superseded"
         )
         db.execute(
             ApprovalTask.__table__.update()
@@ -414,6 +475,9 @@ def activate_purchase_policy(
                 "superseded_by_version": policy.version,
             },
         )
+        # Release the partial unique active-policy key before activating the
+        # replacement; ORM flush ordering is otherwise not guaranteed.
+        db.flush()
     policy.active = True
     policy.activated_at = now
     policy.deactivated_at = None
@@ -473,17 +537,8 @@ def deactivate_purchase_policy(
     now = _utcnow()
     policy.active = False
     policy.deactivated_at = now
-    db.execute(
-        Decision.__table__.update()
-        .where(
-            Decision.tenant_id == tenant_id,
-            Decision.policy_id == policy.id,
-            Decision.authorization_status == "authoritative",
-        )
-        .values(
-            authorization_status="revoked",
-            revoked_at=now,
-        )
+    _invalidate_policy_authority(
+        db, tenant_id, policy, actor_user_id, now, "revoked"
     )
     db.execute(
         ApprovalTask.__table__.update()
@@ -526,6 +581,9 @@ def revalidate_decision_policy(
             decision.authorization_status = "revoked"
             decision.revoked_at = _utcnow()
             db.add(decision)
+            _reset_request_after_authority_loss(
+                db, tenant_id, decision, reason
+            )
             db.execute(
                 ApprovalTask.__table__.update()
                 .where(
@@ -608,7 +666,7 @@ def _tenant_request_and_workflow(
         select(BusinessRequest).where(
             BusinessRequest.tenant_id == tenant_id,
             BusinessRequest.id == request_id,
-        )
+        ).with_for_update()
     )
     if request is None:
         raise DecisionNotFound("Business request not found")
@@ -636,7 +694,7 @@ def _tenant_request_and_workflow(
     return request, run
 
 
-def evaluate_purchase_decision(
+def _evaluate_purchase_decision(
     db: Session,
     tenant_id: UUID,
     request_id: UUID,
@@ -644,20 +702,22 @@ def evaluate_purchase_decision(
     actor_user_id: UUID,
     workflow_run_id: UUID | None = None,
 ) -> Decision:
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        ).with_for_update()
+    )
+    if tenant is None:
+        raise DecisionForbidden("Tenant is inactive")
     actor = db.scalar(
         select(User).where(
             User.tenant_id == tenant_id,
             User.id == actor_user_id,
             User.status == "active",
-        )
+        ).with_for_update()
     )
-    tenant = db.scalar(
-        select(Tenant).where(
-            Tenant.id == tenant_id,
-            Tenant.status == "active",
-        )
-    )
-    if actor is None or tenant is None:
+    if actor is None:
         raise DecisionForbidden("Actor or tenant is inactive")
     request, run = _tenant_request_and_workflow(
         db,
@@ -677,9 +737,15 @@ def evaluate_purchase_decision(
     )
     if existing is not None:
         current_payload_hash = canonical_decision_payload(request.payload)
-        if existing.payload_hash is None or existing.payload_hash != current_payload_hash:
+        if (
+            not _is_valid_payload_hash(existing.payload_hash)
+            or existing.payload_hash != current_payload_hash
+        ):
             existing.authorization_status = "revoked"
             existing.revoked_at = _utcnow()
+            _reset_request_after_authority_loss(
+                db, tenant_id, existing, "request_payload_changed", actor_user_id
+            )
             db.commit()
             db.refresh(existing)
             return existing
@@ -1152,6 +1218,12 @@ def evaluate_purchase_decision(
             "approval": approval_metadata,
         },
     )
+    if decision.authorization_status == "authoritative" and policy_id is not None:
+        try:
+            revalidate_decision_policy(db, tenant_id, request.request_type, decision)
+        except DecisionForbidden:
+            db.rollback()
+            raise
     try:
         db.commit()
     except IntegrityError:
@@ -1167,6 +1239,79 @@ def evaluate_purchase_decision(
         return existing
     db.refresh(decision)
     return decision
+
+
+def evaluate_purchase_decision(
+    db: Session,
+    tenant_id: UUID,
+    request_id: UUID,
+    *,
+    actor_user_id: UUID,
+    workflow_run_id: UUID | None = None,
+) -> Decision:
+    """Evaluate for the request owner or a tenant decision authority."""
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        ).with_for_update()
+    )
+    actor = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == actor_user_id,
+            User.status == "active",
+        ).with_for_update()
+    )
+    if tenant is None or actor is None:
+        raise DecisionForbidden("Actor or tenant is inactive or outside the tenant")
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == request_id,
+        ).with_for_update()
+    )
+    if request is None:
+        raise DecisionNotFound("Business request not found")
+    roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    if request.submitted_by != actor_user_id and not roles.intersection(
+        {"admin", "decision_evaluator"}
+    ):
+        raise DecisionForbidden(
+            "Only the request owner or an authorized decision evaluator may evaluate it"
+        )
+    return _evaluate_purchase_decision(
+        db,
+        tenant_id,
+        request_id,
+        actor_user_id=actor_user_id,
+        workflow_run_id=workflow_run_id,
+    )
+
+
+def evaluate_workflow_decision(
+    db: Session,
+    tenant_id: UUID,
+    request_id: UUID,
+    workflow_run_id: UUID,
+) -> Decision:
+    """Internal workflow entry point; actor identity comes from the persisted run."""
+    run = db.scalar(
+        select(WorkflowRun).where(
+            WorkflowRun.tenant_id == tenant_id,
+            WorkflowRun.id == workflow_run_id,
+            WorkflowRun.request_id == request_id,
+        )
+    )
+    if run is None or run.created_by is None:
+        raise DecisionForbidden("Workflow invocation is not authorized")
+    return evaluate_purchase_decision(
+        db,
+        tenant_id,
+        request_id,
+        actor_user_id=run.created_by,
+        workflow_run_id=workflow_run_id,
+    )
 
 
 def list_purchase_policies(
@@ -1236,6 +1381,14 @@ def resolve_approval(
         if any(ord(char) < 32 and char not in "\n\t" for char in comments):
             raise DecisionConflict("Approval comments contain unsupported control characters")
     now = _utcnow()
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        ).with_for_update()
+    )
+    if tenant is None:
+        raise DecisionForbidden("Tenant is inactive")
     approval = db.scalar(
         select(ApprovalTask)
         .where(
@@ -1281,7 +1434,9 @@ def resolve_approval(
     if request.status not in {RequestStatus.IN_REVIEW.value}:
         raise DecisionForbidden("Request is not awaiting approval")
     current_payload_hash = canonical_decision_payload(request.payload)
-    if approval.payload_hash is not None and approval.payload_hash != current_payload_hash:
+    if not _is_valid_payload_hash(approval.payload_hash):
+        raise DecisionForbidden("Approval payload is not bound")
+    if approval.payload_hash != current_payload_hash:
         raise DecisionForbidden("Request payload changed after approval was created")
     if request.submitted_by == actor_user_id:
         raise DecisionForbidden("A request submitter cannot approve their own request")
@@ -1298,9 +1453,13 @@ def resolve_approval(
         raise DecisionForbidden("The decision is no longer authoritative")
     try:
         current_payload_hash = canonical_decision_payload(request.payload)
-        if approval.payload_hash is not None and approval.payload_hash != current_payload_hash:
+        if not _is_valid_payload_hash(approval.payload_hash):
+            raise DecisionForbidden("Approval payload is not bound")
+        if approval.payload_hash != current_payload_hash:
             raise DecisionForbidden("Request payload changed after approval was created")
-        if decision.payload_hash is not None and decision.payload_hash != current_payload_hash:
+        if not _is_valid_payload_hash(decision.payload_hash):
+            raise DecisionForbidden("Decision payload is not bound")
+        if decision.payload_hash != current_payload_hash:
             raise DecisionForbidden("Request payload changed after decision")
         revalidate_decision_policy(
             db,

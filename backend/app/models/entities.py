@@ -1202,7 +1202,8 @@ class Decision(Base):
             name="ck_decisions_authorization_status",
         ),
         CheckConstraint(
-            "(payload_hash IS NULL OR length(payload_hash) = 64)",
+            "(payload_hash IS NULL OR length(payload_hash) = 64) AND "
+            "(authorization_status != 'authoritative' OR payload_hash IS NOT NULL)",
             name="ck_decisions_payload_hash",
         ),
         UniqueConstraint(
@@ -1307,7 +1308,9 @@ class ApprovalTask(Base):
             name="ck_approval_tasks_status",
         ),
         CheckConstraint(
-            "(payload_hash IS NULL OR length(payload_hash) = 64)",
+            "(payload_hash IS NULL OR length(payload_hash) = 64) AND "
+            "(status NOT IN ('pending','assigned','escalated','approved') "
+            "OR payload_hash IS NOT NULL)",
             name="ck_approval_tasks_payload_hash",
         ),
         UniqueConstraint(
@@ -1587,7 +1590,8 @@ class AutomationAction(Base):
             name="ck_automation_actions_status",
         ),
         CheckConstraint(
-            "(payload_hash IS NULL OR length(payload_hash) = 64)",
+            "(payload_hash IS NULL OR length(payload_hash) = 64) AND "
+            "(status = 'cancelled' OR payload_hash IS NOT NULL)",
             name="ck_automation_actions_payload_hash",
         ),
         Index(

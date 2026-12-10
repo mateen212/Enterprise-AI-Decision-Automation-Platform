@@ -211,6 +211,8 @@ def evaluate_purchase(
         )
     except DecisionNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return _decision_response(decision)

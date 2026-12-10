@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -96,6 +97,14 @@ def _authorized_decision(
     decision_id: UUID | None = None,
     workflow_run_id: UUID | None = None,
 ) -> tuple[BusinessRequest, Decision]:
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        ).with_for_update()
+    )
+    if tenant is None:
+        raise ActionForbidden("Tenant is inactive")
     request = db.scalar(
         select(BusinessRequest)
         .where(
@@ -125,7 +134,9 @@ def _authorized_decision(
         raise ActionForbidden("The decision was revoked or superseded")
     if decision.workflow_run_id is None:
         raise ActionForbidden("The decision is not bound to a workflow run")
-    if decision.payload_hash is None:
+    if not isinstance(decision.payload_hash, str) or re.fullmatch(
+        r"[0-9a-f]{64}", decision.payload_hash
+    ) is None:
         raise ActionForbidden("Decision payload is not bound")
     if decision.payload_hash != current_payload_hash:
         raise ActionForbidden("Request payload changed after decision")
@@ -168,13 +179,12 @@ def _authorized_decision(
         raise ActionForbidden("The purchase has not been approved by a human approver")
     if approval.resolved_at is None:
         raise ActionForbidden("The human approval resolution is incomplete")
-    if (
-        approval.payload_hash is not None
-        and approval.payload_hash != decision.payload_hash
-    ):
-        raise ActionForbidden("Approval payload does not match decision")
-    if approval.payload_hash is None:
+    if not isinstance(approval.payload_hash, str) or re.fullmatch(
+        r"[0-9a-f]{64}", approval.payload_hash
+    ) is None:
         raise ActionForbidden("Approval payload is not bound")
+    if approval.payload_hash != decision.payload_hash:
+        raise ActionForbidden("Approval payload does not match decision")
     if approval.decision_actor_id is None:
         raise ActionForbidden("The human approval actor is unavailable")
     actor = db.scalar(
@@ -273,9 +283,10 @@ def execute_mock_purchase_order(
             raise ActionConflict(
                 "Idempotency key was reused with different action data"
             )
-        if existing.payload_hash is None:
-            existing.payload_hash = payload_hash
-            db.commit()
+        if existing.payload_hash is None or re.fullmatch(
+            r"[0-9a-f]{64}", existing.payload_hash
+        ) is None:
+            raise ActionConflict("Existing action has no valid payload binding")
         return existing, False
     existing = db.scalar(
         select(AutomationAction)
@@ -295,6 +306,10 @@ def execute_mock_purchase_order(
             raise ActionConflict(
                 "This request/action was already created with a different idempotency key"
             )
+        if not isinstance(existing.payload_hash, str) or re.fullmatch(
+            r"[0-9a-f]{64}", existing.payload_hash
+        ) is None:
+            raise ActionConflict("Existing action has no valid payload binding")
         return existing, False
 
     approval_task_id = None
@@ -444,6 +459,14 @@ def reconcile_mock_purchase_order(
     actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
     if "admin" not in actor_roles:
         raise ActionForbidden("Tenant admin role is required")
+    locked_tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        ).with_for_update()
+    )
+    if locked_tenant is None:
+        raise ActionForbidden("Caller or tenant is inactive")
     action = db.scalar(
         select(AutomationAction)
         .where(
@@ -468,7 +491,11 @@ def reconcile_mock_purchase_order(
             workflow_run_id=action.workflow_run_id,
         )
         current_payload_hash = canonical_decision_payload(request.payload)
-        if action.payload_hash is not None and action.payload_hash != current_payload_hash:
+        if not isinstance(action.payload_hash, str) or re.fullmatch(
+            r"[0-9a-f]{64}", action.payload_hash
+        ) is None:
+            raise ActionForbidden("Automation action payload is not bound")
+        if action.payload_hash != current_payload_hash:
             raise ActionForbidden("Request payload changed before reconciliation")
         result = MockPurchaseOrderAdapter().create(tenant_id, request)
     except (ActionNotFound, ActionForbidden, Exception):

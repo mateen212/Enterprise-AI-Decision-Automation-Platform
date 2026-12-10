@@ -5,7 +5,9 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 import pytest
+from backend.app.decisions.payload import canonical_decision_payload
 from sqlalchemy import MetaData, Table, create_engine, delete, select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -174,6 +176,125 @@ def test_payload_change_before_first_execution_is_rejected(automation_db):
             user_id,
             decision_id=decision.id,
         )
+
+
+def test_custom_payload_change_before_execution_is_rejected(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    request.payload = {**request.payload, "cost_center": "CC-42"}
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="payload changed"):
+        execute_mock_purchase_order(
+            automation_db, tenant_id, request.id, user_id, decision_id=decision.id
+        )
+
+
+def test_automation_rejects_missing_or_malformed_decision_hash(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    decision.payload_hash = "z" * 64
+    with pytest.raises(ActionForbidden, match="not bound"):
+        execute_mock_purchase_order(
+            automation_db, tenant_id, request.id, user_id, decision_id=decision.id
+        )
+
+
+def test_database_rejects_pending_automation_action_without_hash(automation_db):
+    tenant_id, _, request, decision = create_action_context(automation_db)
+    automation_db.add(AutomationAction(
+        tenant_id=tenant_id, request_id=request.id, decision_id=decision.id,
+        action_type=ACTION_TYPE, idempotency_key=f"unbound-{uuid4()}",
+        status="pending", result={}, payload_hash=None,
+    ))
+    with pytest.raises(IntegrityError):
+        automation_db.flush()
+    automation_db.rollback()
+
+
+def test_postgres_hash_constraints_reject_missing_and_non_hex_hashes(
+    postgres_automation_db,
+):
+    session_factory, cleanup_ids = postgres_automation_db
+    tenant_id, user_id, request_id, decision_id = create_postgres_action_context(
+        session_factory, cleanup_ids, "Hash constraints"
+    )
+    with session_factory() as db:
+        decision = db.get(Decision, decision_id)
+        approval = ApprovalTask(
+            tenant_id=tenant_id,
+            request_id=request_id,
+            decision_id=decision_id,
+            status="pending",
+            payload_hash=decision.payload_hash,
+        )
+        action = AutomationAction(
+            tenant_id=tenant_id,
+            request_id=request_id,
+            decision_id=decision_id,
+            action_type=ACTION_TYPE,
+            idempotency_key=f"hash-check:{uuid4()}",
+            status="pending",
+            result={},
+            payload_hash=decision.payload_hash,
+            authorization_snapshot={},
+        )
+        db.add_all([approval, action])
+        db.commit()
+        approval_id, action_id = approval.id, action.id
+
+    for model, row_id in (
+        (Decision, decision_id), (ApprovalTask, approval_id),
+        (AutomationAction, action_id),
+    ):
+        for invalid_hash in (None, "z" * 64):
+            with session_factory() as db:
+                with pytest.raises(IntegrityError):
+                    db.execute(
+                        model.__table__.update()
+                        .where(model.id == row_id)
+                        .values(payload_hash=invalid_hash)
+                    )
+                    db.commit()
+                db.rollback()
+
+
+@pytest.mark.parametrize(
+    "mutated",
+    [
+        {"custom_field": "value"},
+        {"amount": 401},
+        {"currency": "EUR"},
+        {"vendor": "Other"},
+        {"items": [{"description": "Different", "quantity": 1}]},
+        {"quantities": [2]},
+        {"department": "Finance"},
+        {"budget": {"code": "B-2"}},
+        {"title": "Other"},
+        {"category": "hardware"},
+        {"description": "Other"},
+        {"custom": {"nested": [None, {"x": 2}]}},
+    ],
+)
+def test_canonical_hash_covers_all_payload_fields(mutated):
+    original = {
+        "title": "Laptop", "description": "Replacement", "amount": 400,
+        "currency": "USD", "vendor": "Example", "items": [],
+        "quantities": [], "department": "IT", "budget": {"code": "B-1"},
+        "category": "equipment", "custom_field": "old",
+        "custom": {"nested": [None, {"x": 1}]},
+    }
+    changed = {**original, **mutated}
+    assert canonical_decision_payload(changed) != canonical_decision_payload(original)
+
+
+def test_canonical_payload_numeric_and_null_rules():
+    assert canonical_decision_payload({"amount": 1}) == canonical_decision_payload(
+        {"amount": 1.0}
+    )
+    assert canonical_decision_payload({"amount": 0}) == canonical_decision_payload(
+        {"amount": -0.0}
+    )
+    assert canonical_decision_payload({"field": None}) != canonical_decision_payload({})
+    with pytest.raises(ValueError, match="finite"):
+        canonical_decision_payload({"nested": [float("nan")]})
 
 
 def test_mock_purchase_order_is_authorized_and_idempotent(automation_db):
@@ -501,7 +622,7 @@ def postgres_automation_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "7a8b9c0d1e22":
+    if current != "9c4b2a1f7e60":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be at Module 9 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
