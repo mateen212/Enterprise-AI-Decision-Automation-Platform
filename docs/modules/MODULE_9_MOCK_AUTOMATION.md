@@ -23,3 +23,31 @@ and a tenant/request/action-type unique constraint. Replay returns the existing
 action. A failed mock action remains persisted as `failed` and reconciliation
 changes it to `completed` only after authority is revalidated. No live external
 purchase order or payment is created.
+
+## Authorization binding
+
+Execution revalidates the tenant, request, workflow run, decision, policy,
+and applicable approval task. The decision must remain authoritative and the
+policy must remain active and within its effective period. Revoked,
+superseded, stale, rejected, held, pending, or expired authorization fails
+closed.
+
+Idempotency keys are tenant-scoped and durable. Reusing a key with different
+action data, request, decision, or payload conflicts. Reconciliation can only
+process failed or uncertain actions, cannot re-execute completed actions, and
+preserves original failure/reconciliation history.
+
+Execution and reconciliation require an approved request status, an
+`approved` or completed decision-ready workflow state, a valid authoritative
+policy, and a completed human approval when required. Cancelled, rejected,
+submitted and in-review requests cannot execute.
+
+When human approval is required, the original approval actor must still be an
+active tenant user and retain at least one configured approval role.
+
+## Payload integrity
+
+Automation stores the canonical request-payload hash in the action and
+authorization snapshot. Execution requires the current payload to match the
+decision and approval payload hashes. Reconciliation repeats this check and
+cannot retry a failed action with modified request data.

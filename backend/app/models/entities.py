@@ -467,6 +467,14 @@ class Policy(Base):
             "tenant_id",
             "active",
         ),
+        Index(
+            "uq_policies_tenant_active_type",
+            "tenant_id",
+            "policy_type",
+            unique=True,
+            postgresql_where=text("active = true"),
+            sqlite_where=text("active = 1"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -501,6 +509,14 @@ class Policy(Base):
         nullable=False,
         default=True,
     )
+    effective_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -806,6 +822,7 @@ class MLPrediction(Base):
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
+        nullable=False,
     )
 
 
@@ -1196,6 +1213,14 @@ class Decision(Base):
                 "workflow_runs.id",
             ],
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "policy_id"],
+            [
+                "policies.tenant_id",
+                "policies.id",
+            ],
+            name="fk_decisions_tenant_policy",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -1238,6 +1263,18 @@ class Decision(Base):
         nullable=False,
         default=utcnow,
     )
+    policy_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    policy_version: Mapped[str | None] = mapped_column(String(40))
+    policy_snapshot: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    evidence_snapshot: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    payload_hash: Mapped[str | None] = mapped_column(String(64))
+    authorization_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="authoritative",
+    )
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # --------------------------------------------------
@@ -1318,6 +1355,10 @@ class ApprovalTask(Base):
     comments: Mapped[str | None] = mapped_column(Text)
     due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    escalation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    payload_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -1516,6 +1557,12 @@ class AutomationAction(Base):
     __tablename__ = "automation_actions"
 
     __table_args__ = (
+        Index(
+            "ix_automation_actions_tenant_request_action",
+            "tenant_id",
+            "request_id",
+            "action_type",
+        ),
         UniqueConstraint(
             "tenant_id",
             "request_id",
@@ -1536,6 +1583,14 @@ class AutomationAction(Base):
                 "decisions.tenant_id",
                 "decisions.id",
             ],
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "policy_id"],
+            [
+                "policies.tenant_id",
+                "policies.id",
+            ],
+            name="fk_automation_actions_tenant_policy",
         ),
         ForeignKeyConstraint(
             ["tenant_id", "integration_id"],
@@ -1592,6 +1647,16 @@ class AutomationAction(Base):
     )
 
     result: Mapped[dict] = mapped_column(
+        JSON_TYPE,
+        nullable=False,
+        default=dict,
+    )
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    policy_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    policy_version: Mapped[str | None] = mapped_column(String(40))
+    approval_task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    payload_hash: Mapped[str | None] = mapped_column(String(64))
+    authorization_snapshot: Mapped[dict] = mapped_column(
         JSON_TYPE,
         nullable=False,
         default=dict,

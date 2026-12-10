@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import math
+import re
 from uuid import UUID
 
 from sqlalchemy import select
@@ -7,17 +8,37 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.models import (
+    AgentTask,
     ApprovalTask,
     AuditLog,
     BusinessRequest,
     Decision,
     LLMAnalysis,
+    KnowledgeChunk,
+    KnowledgeDocument,
     MLPrediction,
+    MLModel,
+    MLModelDeployment,
     Policy,
     RequestEvent,
     RequestStatus,
+    Tenant,
+    User,
     WorkflowRun,
 )
+from backend.app.identity.service import get_user_roles
+from backend.app.decisions.payload import canonical_decision_payload
+
+
+POLICY_VERSION_PATTERN = re.compile(r"^v([0-9]+)(?:\.([0-9]+))?$")
+PURCHASE_POLICY_DEFAULTS = {
+    "auto_approve_limit": 5000.0,
+    "human_review_above": 8000.0,
+    "require_human_review_for_elevated_risk": True,
+    "reject_policy_conflicts": True,
+    "approval_due_hours": 72,
+    "approval_roles": ["admin", "approver"],
+}
 
 
 class DecisionNotFound(LookupError):
@@ -71,8 +92,14 @@ def validate_purchase_policy(rules: dict) -> dict:
     if set(rules) - allowed:
         raise DecisionConflict("Policy rules contain unsupported fields")
 
-    auto_limit = rules.get("auto_approve_limit")
-    human_limit = rules.get("human_review_above")
+    auto_limit = rules.get(
+        "auto_approve_limit",
+        PURCHASE_POLICY_DEFAULTS["auto_approve_limit"],
+    )
+    human_limit = rules.get(
+        "human_review_above",
+        PURCHASE_POLICY_DEFAULTS["human_review_above"],
+    )
     if (
         isinstance(auto_limit, bool)
         or not isinstance(auto_limit, (int, float))
@@ -91,23 +118,36 @@ def validate_purchase_policy(rules: dict) -> dict:
         raise DecisionConflict(
             "human_review_above cannot be lower than auto_approve_limit"
         )
-    if not isinstance(
-        rules.get("require_human_review_for_elevated_risk", True),
-        bool,
-    ):
+    elevated_review = rules.get(
+        "require_human_review_for_elevated_risk",
+        PURCHASE_POLICY_DEFAULTS[
+            "require_human_review_for_elevated_risk"
+        ],
+    )
+    if not isinstance(elevated_review, bool):
         raise DecisionConflict(
             "require_human_review_for_elevated_risk must be boolean"
         )
-    if not isinstance(rules.get("reject_policy_conflicts", True), bool):
+    reject_conflicts = rules.get(
+        "reject_policy_conflicts",
+        PURCHASE_POLICY_DEFAULTS["reject_policy_conflicts"],
+    )
+    if not isinstance(reject_conflicts, bool):
         raise DecisionConflict("reject_policy_conflicts must be boolean")
-    due_hours = rules.get("approval_due_hours", 72)
+    due_hours = rules.get(
+        "approval_due_hours",
+        PURCHASE_POLICY_DEFAULTS["approval_due_hours"],
+    )
     if (
         isinstance(due_hours, bool)
         or not isinstance(due_hours, int)
         or not 1 <= due_hours <= 720
     ):
         raise DecisionConflict("approval_due_hours must be an integer from 1 to 720")
-    approval_roles = rules.get("approval_roles", ["admin", "approver"])
+    approval_roles = rules.get(
+        "approval_roles",
+        PURCHASE_POLICY_DEFAULTS["approval_roles"],
+    )
     if (
         not isinstance(approval_roles, list)
         or not approval_roles
@@ -119,16 +159,17 @@ def validate_purchase_policy(rules: dict) -> dict:
         )
     ):
         raise DecisionConflict("approval_roles must contain role names")
-    normalized_roles = list(dict.fromkeys(role.strip() for role in approval_roles))
+    stripped_roles = [role.strip() for role in approval_roles]
+    if len(set(stripped_roles)) != len(stripped_roles):
+        raise DecisionConflict("approval_roles must not contain duplicate role names")
+    normalized_roles = stripped_roles
     if not all(role.isalnum() or "_" in role or "-" in role for role in normalized_roles):
         raise DecisionConflict("approval_roles contain invalid role names")
     return {
         "auto_approve_limit": float(auto_limit),
         "human_review_above": float(human_limit),
-        "require_human_review_for_elevated_risk": rules[
-            "require_human_review_for_elevated_risk"
-        ],
-        "reject_policy_conflicts": rules["reject_policy_conflicts"],
+        "require_human_review_for_elevated_risk": elevated_review,
+        "reject_policy_conflicts": reject_conflicts,
         "approval_due_hours": due_hours,
         "approval_roles": normalized_roles,
     }
@@ -140,11 +181,31 @@ def upsert_purchase_policy(
     actor_user_id: UUID,
     rules: dict,
     version: str,
+    *,
+    effective_at: datetime | None = None,
+    expires_at: datetime | None = None,
+    activate: bool = False,
 ) -> Policy:
     version = version.strip()
-    if not version or len(version) > 40:
-        raise DecisionConflict("Policy version must be 1-40 characters")
+    effective_at_requested = effective_at is not None
+    expires_at_requested = expires_at is not None
+    match = POLICY_VERSION_PATTERN.fullmatch(version)
+    if match is None or len(version) > 40:
+        raise DecisionConflict(
+            "Policy version must use v<major> or v<major>.<minor>"
+        )
     normalized_rules = validate_purchase_policy(rules)
+    now = _utcnow()
+    effective_at = effective_at or now
+    if effective_at.tzinfo is None:
+        effective_at = effective_at.replace(tzinfo=timezone.utc)
+    if expires_at is not None:
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= effective_at:
+            raise DecisionConflict(
+                "Policy expires_at must be later than effective_at"
+            )
     existing = db.scalar(
         select(Policy).where(
             Policy.tenant_id == tenant_id,
@@ -153,43 +214,271 @@ def upsert_purchase_policy(
         )
     )
     if existing is not None:
-        existing.rules = normalized_rules
-        existing.active = True
-        db.flush()
-    else:
-        existing = Policy(
+        lifecycle_conflict = (
+            (
+                effective_at_requested
+                and existing.effective_at != effective_at
+            )
+            or (
+                expires_at_requested
+                and existing.expires_at != expires_at
+            )
+            or (
+                activate
+                and (
+                    not existing.active
+                    or existing.effective_at != effective_at
+                    or existing.expires_at != expires_at
+                )
+            )
+        )
+        if existing.rules != normalized_rules:
+            raise DecisionConflict(
+                "An immutable policy version cannot be changed"
+            )
+        if lifecycle_conflict:
+            raise DecisionConflict(
+                "An existing policy version cannot change effective dates "
+                "or activation state through version upsert"
+            )
+        return existing
+
+    policy = Policy(
             tenant_id=tenant_id,
             policy_type="purchase_request",
             version=version,
             rules=normalized_rules,
-            active=True,
-        )
-        db.add(existing)
-        db.flush()
+            active=False,
+            effective_at=effective_at,
+            expires_at=expires_at,
+            activated_at=None,
+            deactivated_at=None,
+    )
+    db.add(policy)
+    db.flush()
     _audit(
         db,
         tenant_id,
         actor_user_id,
         "policy",
-        existing.id,
-        "policy_updated",
-        {"policy_type": "purchase_request", "version": version},
+        policy.id,
+        "policy_created",
+        {
+            "policy_type": "purchase_request",
+            "version": version,
+            "rules": normalized_rules,
+            "effective_at": effective_at.isoformat(),
+            "expires_at": expires_at.isoformat() if expires_at else None,
+        },
     )
-    db.commit()
-    db.refresh(existing)
-    return existing
+    if activate:
+        policy = activate_purchase_policy(
+            db,
+            tenant_id,
+            actor_user_id,
+            policy.id,
+            effective_at=effective_at,
+            expires_at=expires_at,
+        )
+    else:
+        db.commit()
+        db.refresh(policy)
+    return policy
 
 
-def _latest_policy(db: Session, tenant_id: UUID) -> Policy | None:
-    return db.scalar(
+def _policy_version_key(version: str) -> tuple[int, int]:
+    match = POLICY_VERSION_PATTERN.fullmatch(version)
+    if match is None:
+        raise DecisionConflict(
+            "Policy version must use v<major> or v<major>.<minor>"
+        )
+    return int(match.group(1)), int(match.group(2) or 0)
+
+
+def activate_purchase_policy(
+    db: Session,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+    policy_id: UUID,
+    *,
+    effective_at: datetime | None = None,
+    expires_at: datetime | None = None,
+) -> Policy:
+    tenant = db.scalar(
+        select(Tenant).where(Tenant.id == tenant_id).with_for_update()
+    )
+    if tenant is None:
+        raise DecisionNotFound("Tenant not found")
+    policy = db.scalar(
+        select(Policy).where(
+            Policy.tenant_id == tenant_id,
+            Policy.id == policy_id,
+            Policy.policy_type == "purchase_request",
+        ).with_for_update()
+    )
+    if policy is None:
+        raise DecisionNotFound("Policy not found")
+    normalized_rules = validate_purchase_policy(policy.rules)
+    policy.rules = normalized_rules
+    policy.effective_at = effective_at or policy.effective_at or _utcnow()
+    if expires_at is not None:
+        policy.expires_at = expires_at
+    if policy.expires_at is not None and policy.expires_at <= policy.effective_at:
+        raise DecisionConflict("Policy expires_at must be later than effective_at")
+
+    now = _utcnow()
+    active = db.scalar(
         select(Policy)
         .where(
             Policy.tenant_id == tenant_id,
             Policy.policy_type == "purchase_request",
             Policy.active.is_(True),
+            Policy.id != policy.id,
         )
-        .order_by(Policy.version.desc(), Policy.created_at.desc())
     )
+    if active is not None:
+        raise DecisionConflict(
+            "Another active purchase policy must be deactivated first"
+        )
+    policy.active = True
+    policy.activated_at = now
+    policy.deactivated_at = None
+    _audit(
+        db,
+        tenant_id,
+        actor_user_id,
+        "policy",
+        policy.id,
+        "policy_activated",
+        {
+            "policy_type": "purchase_request",
+            "version": policy.version,
+            "effective_at": policy.effective_at.isoformat(),
+            "expires_at": policy.expires_at.isoformat() if policy.expires_at else None,
+        },
+    )
+    db.commit()
+    db.refresh(policy)
+    return policy
+
+
+def deactivate_purchase_policy(
+    db: Session,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+    policy_id: UUID,
+) -> Policy:
+    tenant = db.scalar(
+        select(Tenant).where(Tenant.id == tenant_id).with_for_update()
+    )
+    if tenant is None:
+        raise DecisionNotFound("Tenant not found")
+    policy = db.scalar(
+        select(Policy).where(
+            Policy.tenant_id == tenant_id,
+            Policy.id == policy_id,
+            Policy.policy_type == "purchase_request",
+        ).with_for_update()
+    )
+    if policy is None:
+        raise DecisionNotFound("Policy not found")
+    now = _utcnow()
+    policy.active = False
+    policy.deactivated_at = now
+    db.execute(
+        Decision.__table__.update()
+        .where(
+            Decision.tenant_id == tenant_id,
+            Decision.policy_id == policy.id,
+            Decision.authorization_status == "authoritative",
+        )
+        .values(
+            authorization_status="revoked",
+            revoked_at=now,
+        )
+    )
+    _audit(
+        db,
+        tenant_id,
+        actor_user_id,
+        "policy",
+        policy.id,
+        "policy_deactivated",
+        {"policy_type": "purchase_request", "version": policy.version},
+    )
+    db.commit()
+    db.refresh(policy)
+    return policy
+
+
+def revalidate_decision_policy(
+    db: Session,
+    tenant_id: UUID,
+    request_type: str,
+    decision: Decision,
+) -> Policy:
+    def revoke(reason: str):
+        if decision.authorization_status == "authoritative":
+            decision.authorization_status = "revoked"
+            decision.revoked_at = _utcnow()
+            db.add(decision)
+        raise DecisionForbidden(reason)
+
+    if decision.authorization_status != "authoritative":
+        raise DecisionForbidden("Decision is revoked or superseded")
+    if decision.policy_id is None or decision.policy_version is None:
+        revoke("Decision has no immutable policy binding")
+    policy = db.scalar(
+        select(Policy).where(
+            Policy.tenant_id == tenant_id,
+            Policy.id == decision.policy_id,
+            Policy.policy_type == request_type,
+        ).with_for_update()
+    )
+    if policy is None:
+        revoke("Decision policy is unavailable")
+    if policy.version != decision.policy_version:
+        revoke("Decision policy version changed")
+    if policy.rules != decision.policy_snapshot.get("rules"):
+        revoke("Decision policy snapshot no longer matches")
+    if not policy.active:
+        revoke("Decision policy is inactive")
+    now = _utcnow()
+    effective_at = policy.effective_at
+    if effective_at.tzinfo is None:
+        effective_at = effective_at.replace(tzinfo=timezone.utc)
+    if effective_at > now:
+        revoke("Decision policy is not effective")
+    if policy.expires_at is not None:
+        expires_at = policy.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= now:
+            revoke("Decision policy expired")
+    return policy
+
+
+def _latest_policy(db: Session, tenant_id: UUID) -> Policy | None:
+    now = _utcnow()
+    policies = db.scalars(
+        select(Policy).where(
+            Policy.tenant_id == tenant_id,
+            Policy.policy_type == "purchase_request",
+            Policy.active.is_(True),
+            Policy.effective_at <= now,
+            (Policy.expires_at.is_(None))
+            | (Policy.expires_at > now),
+        )
+    ).all()
+    if not policies:
+        return None
+    if len(policies) > 1:
+        raise DecisionConflict(
+            "Multiple active purchase policies exist; fail closed"
+        )
+    policy = policies[0]
+    _policy_version_key(policy.version)
+    return policy
 
 
 def _tenant_request_and_workflow(
@@ -262,8 +551,13 @@ def evaluate_purchase_decision(
         outcome = "held"
         explanation = "No active tenant purchase policy; decision is held for review."
         evidence = {"policy": None, "fail_closed": True}
+        policy_snapshot = {}
+        policy_id = None
+        policy_version = None
+        decision_payload_hash = canonical_decision_payload(request.payload)
     else:
         rules = validate_purchase_policy(policy.rules)
+        decision_payload_hash = canonical_decision_payload(request.payload)
         amount = request.payload.get("amount")
         try:
             numeric_amount = float(amount)
@@ -290,46 +584,210 @@ def evaluate_purchase_decision(
                 LLMAnalysis.workflow_run_id == run.id,
             )
         )
-        if prediction is not None and prediction.prediction not in {
-            "low",
-            "elevated",
-        }:
-            raise DecisionConflict("Stored ML prediction is invalid")
+        prediction_valid = prediction is not None
+        if prediction is not None:
+            if prediction.prediction not in {"low", "elevated"}:
+                prediction_valid = False
+            if prediction.created_at is None:
+                prediction_valid = False
+            confidence = prediction.confidence
+            if (
+                isinstance(confidence, bool)
+                or not isinstance(confidence, (int, float))
+                or not math.isfinite(float(confidence))
+                or not 0 <= float(confidence) <= 1
+            ):
+                prediction_valid = False
+            model = db.scalar(
+                select(MLModel).where(
+                    MLModel.tenant_id == tenant_id,
+                    MLModel.id == prediction.model_id,
+                    MLModel.task_type == "purchase_risk",
+                    MLModel.status == "active",
+                )
+            )
+            if model is None:
+                prediction_valid = False
+            deployment = db.scalar(
+                select(MLModelDeployment).where(
+                    MLModelDeployment.tenant_id == tenant_id,
+                    MLModelDeployment.task_type == "purchase_risk",
+                    MLModelDeployment.model_id == prediction.model_id,
+                )
+            )
+            if deployment is None:
+                prediction_valid = False
+            updated_at = request.updated_at
+            created_at = prediction.created_at
+            if updated_at is not None and created_at is not None:
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                if updated_at.tzinfo is None:
+                    updated_at = updated_at.replace(tzinfo=timezone.utc)
+                if created_at < updated_at:
+                    prediction_valid = False
+
+        result = None
+        analysis_valid = analysis is not None
         if analysis is not None:
             result = analysis.result_json
             if not isinstance(result, dict):
-                raise DecisionConflict("Stored LLM analysis is invalid")
+                result = None
+                analysis_valid = False
+            if result is not None:
+                risk = result.get("risk_level")
+                alignment = result.get("policy_alignment")
+                requires_review = result.get("requires_human_review")
+                if (
+                    risk not in {"low", "medium", "high", "unknown"}
+                    or alignment not in {"aligned", "conflict", "unclear"}
+                    or not isinstance(requires_review, bool)
+                    or not isinstance(result.get("summary"), str)
+                    or not result["summary"].strip()
+                    or analysis.prompt_version != "purchase-analysis-v1"
+                    or not analysis.provider_name.strip()
+                    or not analysis.model_name.strip()
+                ):
+                    analysis_valid = False
+
+                updated_at = request.updated_at
+                created_at = analysis.created_at
+                if updated_at is not None and created_at is not None:
+                    if created_at.tzinfo is None:
+                        created_at = created_at.replace(tzinfo=timezone.utc)
+                    if updated_at.tzinfo is None:
+                        updated_at = updated_at.replace(tzinfo=timezone.utc)
+                    if created_at < updated_at:
+                        analysis_valid = False
+
+                evidence_items = result.get("evidence")
+                if not isinstance(evidence_items, list) or not evidence_items:
+                    analysis_valid = False
+                else:
+                    task = db.scalar(
+                        select(AgentTask).where(
+                            AgentTask.tenant_id == tenant_id,
+                            AgentTask.workflow_run_id == run.id,
+                            AgentTask.task_type == "knowledge_retrieval",
+                        )
+                    )
+                    retrieved_ids = set()
+                    if task is not None:
+                        output = task.output or {}
+                        for value in output.get("chunk_ids", []):
+                            try:
+                                retrieved_ids.add(str(UUID(str(value))))
+                            except (TypeError, ValueError):
+                                pass
+                    citation_ids = set()
+                    for item in evidence_items:
+                        if not isinstance(item, dict):
+                            analysis_valid = False
+                            continue
+                        try:
+                            chunk_id = UUID(str(item.get("chunk_id")))
+                        except (TypeError, ValueError):
+                            analysis_valid = False
+                            continue
+                        quote = item.get("quote")
+                        if not isinstance(quote, str) or not quote.strip():
+                            analysis_valid = False
+                            continue
+                        citation_ids.add(str(chunk_id))
+                        chunk_row = db.execute(
+                            select(KnowledgeChunk, KnowledgeDocument)
+                            .join(
+                                KnowledgeDocument,
+                                (KnowledgeDocument.tenant_id == KnowledgeChunk.tenant_id)
+                                & (KnowledgeDocument.id == KnowledgeChunk.document_id),
+                            )
+                            .where(
+                                KnowledgeChunk.tenant_id == tenant_id,
+                                KnowledgeChunk.id == chunk_id,
+                                KnowledgeDocument.status == "indexed",
+                            )
+                        ).first()
+                        if chunk_row is None:
+                            analysis_valid = False
+                            continue
+                        chunk, document = chunk_row
+                        normalized_quote = " ".join(quote.split())
+                        normalized_content = " ".join((chunk.content or "").split())
+                        if normalized_quote not in normalized_content:
+                            analysis_valid = False
+                    if citation_ids != retrieved_ids or not retrieved_ids:
+                        analysis_valid = False
+        else:
+            result = None
+            analysis_valid = False
+            risk = None
+            alignment = None
+            requires_review = True
+
+        if result is not None:
             risk = result.get("risk_level")
             alignment = result.get("policy_alignment")
             requires_review = result.get("requires_human_review")
-            if (
-                risk not in {"low", "medium", "high", "unknown"}
-                or alignment not in {"aligned", "conflict", "unclear"}
-                or not isinstance(requires_review, bool)
-            ):
-                raise DecisionConflict("Stored LLM analysis is invalid")
         else:
             risk = None
             alignment = None
             requires_review = True
 
-        elevated = prediction is not None and prediction.prediction == "elevated"
-        policy_conflict = alignment == "conflict"
+        elevated = (
+            prediction_valid
+            and prediction is not None
+            and prediction.prediction == "elevated"
+        )
+        policy_conflict = analysis_valid and alignment == "conflict"
         evidence = {
             "policy": {
                 "id": str(policy.id),
                 "version": policy.version,
                 "rules": rules,
             },
+            "workflow_id": str(run.id),
+            "request_id": str(request.id),
+            "tenant_id": str(tenant_id),
             "amount": numeric_amount,
             "ml_prediction": (
-                prediction.prediction if prediction is not None else None
+                {
+                    "id": str(prediction.id),
+                    "prediction": prediction.prediction,
+                    "confidence": prediction.confidence,
+                }
+                if prediction is not None
+                else None
             ),
-            "llm_risk_level": risk,
-            "llm_policy_alignment": alignment,
+            "llm_analysis": (
+                {
+                    "id": str(analysis.id),
+                    "result": result,
+                }
+                if analysis is not None
+                else None
+            ),
         }
 
-        if rules["reject_policy_conflicts"] and policy_conflict:
+        policy_snapshot = {
+            "id": str(policy.id),
+            "version": policy.version,
+            "rules": rules,
+            "effective_at": policy.effective_at.isoformat(),
+            "expires_at": (
+                policy.expires_at.isoformat()
+                if policy.expires_at is not None
+                else None
+            ),
+        }
+        policy_id = policy.id
+        policy_version = policy.version
+        if not prediction_valid or not analysis_valid:
+            outcome = "held"
+            explanation = (
+                "Required ML or LLM evidence is missing or invalid; decision "
+                "is held for human review."
+            )
+        elif rules["reject_policy_conflicts"] and policy_conflict:
             outcome = "rejected"
             explanation = "The tenant policy conflicts with the submitted purchase."
         elif (
@@ -364,6 +822,12 @@ def evaluate_purchase_decision(
         ),
         explanation=explanation,
         decided_at=_utcnow(),
+        policy_id=policy_id if policy is not None else None,
+        policy_version=policy_version,
+        policy_snapshot=policy_snapshot,
+        evidence_snapshot=evidence,
+        payload_hash=decision_payload_hash,
+        authorization_status="authoritative",
     )
     db.add(decision)
     try:
@@ -397,6 +861,7 @@ def evaluate_purchase_decision(
             comments=None,
             due_date=_utcnow() + timedelta(hours=due_hours),
             created_at=_utcnow(),
+            payload_hash=decision_payload_hash,
         )
         db.add(approval)
         db.flush()
@@ -474,6 +939,22 @@ def evaluate_purchase_decision(
     return decision
 
 
+def list_purchase_policies(
+    db: Session,
+    tenant_id: UUID,
+) -> list[Policy]:
+    return list(
+        db.scalars(
+            select(Policy)
+            .where(
+                Policy.tenant_id == tenant_id,
+                Policy.policy_type == "purchase_request",
+            )
+            .order_by(Policy.created_at.desc(), Policy.version.desc())
+        ).all()
+    )
+
+
 def get_decision(
     db: Session,
     tenant_id: UUID,
@@ -518,6 +999,13 @@ def resolve_approval(
 ) -> ApprovalTask:
     if outcome not in {"approved", "rejected"}:
         raise DecisionConflict("Approval outcome must be approved or rejected")
+    if comments is not None:
+        comments = comments.strip()
+        if len(comments) > 2000:
+            raise DecisionConflict("Approval comments exceed 2000 characters")
+        if any(ord(char) < 32 and char not in "\n\t" for char in comments):
+            raise DecisionConflict("Approval comments contain unsupported control characters")
+    now = _utcnow()
     approval = db.scalar(
         select(ApprovalTask)
         .where(
@@ -528,13 +1016,30 @@ def resolve_approval(
     )
     if approval is None:
         raise DecisionNotFound("Approval task not found")
-    if approval.status != "pending":
+    if approval.due_date is not None:
+        due_date = approval.due_date
+        if due_date.tzinfo is None:
+            due_date = due_date.replace(tzinfo=timezone.utc)
+        if due_date <= now:
+            approval.status = "expired"
+            approval.resolved_at = now
+            approval.comments = comments
+            _audit(
+                db,
+                tenant_id,
+                actor_user_id,
+                "approval_task",
+                approval.id,
+                "approval_expired",
+                {"due_date": due_date.isoformat()},
+            )
+            db.commit()
+            db.refresh(approval)
+            raise DecisionConflict("Approval task is expired")
+    if approval.status not in {"pending", "assigned", "escalated"}:
         raise DecisionConflict("Approval task has already been resolved")
     if approval.assigned_to is not None and approval.assigned_to != actor_user_id:
         raise DecisionForbidden("Approval task is assigned to another user")
-    if not actor_roles.intersection({"admin", "approver"}):
-        raise DecisionForbidden("Approver role is required")
-
     request = db.scalar(
         select(BusinessRequest).where(
             BusinessRequest.tenant_id == tenant_id,
@@ -543,13 +1048,13 @@ def resolve_approval(
     )
     if request is None:
         raise DecisionNotFound("Business request not found")
+    if request.status not in {RequestStatus.IN_REVIEW.value}:
+        raise DecisionForbidden("Request is not awaiting approval")
+    current_payload_hash = canonical_decision_payload(request.payload)
+    if approval.payload_hash is not None and approval.payload_hash != current_payload_hash:
+        raise DecisionForbidden("Request payload changed after approval was created")
     if request.submitted_by == actor_user_id:
         raise DecisionForbidden("A request submitter cannot approve their own request")
-
-    approval.status = outcome
-    approval.resolved_at = _utcnow()
-    approval.comments = comments
-    approval.decision_actor_id = actor_user_id
 
     decision = db.scalar(
         select(Decision).where(
@@ -559,13 +1064,66 @@ def resolve_approval(
     )
     if decision is None:
         raise DecisionNotFound("Decision not found")
-    decision.outcome = outcome
-    decision.explanation = (
-        f"Human approval resolved the request as {outcome}."
-        if comments is None
-        else f"Human approval resolved the request as {outcome}: {comments}"
+    if decision.authorization_status != "authoritative":
+        raise DecisionForbidden("The decision is no longer authoritative")
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == approval.request_id,
+        )
     )
-    decision.decided_at = _utcnow()
+    if request is None:
+        raise DecisionNotFound("Request not found")
+    if request.status != RequestStatus.IN_REVIEW.value:
+        raise DecisionForbidden("Request is not awaiting approval")
+    if (
+        decision.payload_hash is not None
+        and decision.payload_hash != current_payload_hash
+    ):
+        raise DecisionForbidden("Request payload changed after decision")
+    try:
+        revalidate_decision_policy(
+            db,
+            tenant_id,
+            request.request_type,
+            decision,
+        )
+    except DecisionForbidden as error:
+        decision.authorization_status = "revoked"
+        decision.revoked_at = now
+        db.commit()
+        raise
+    actor = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == actor_user_id,
+            User.status == "active",
+        )
+    )
+    if actor is None:
+        raise DecisionForbidden("Approver is not an active tenant user")
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        )
+    )
+    if tenant is None:
+        raise DecisionForbidden("Tenant is inactive")
+    actor_roles = set(get_user_roles(db, actor.id, tenant_id))
+    required_roles = decision.policy_snapshot.get("rules", {}).get(
+        "approval_roles"
+    )
+    if not isinstance(required_roles, list) or not required_roles:
+        raise DecisionForbidden("The decision has no valid configured approver roles")
+    if not actor_roles.intersection(set(required_roles)):
+        raise DecisionForbidden("Actor roles do not satisfy the configured approval policy")
+
+    approval.status = outcome
+    approval.resolved_at = now
+    approval.comments = comments
+    approval.decision_actor_id = actor_user_id
+
     request.status = (
         RequestStatus.APPROVED.value
         if outcome == "approved"
@@ -595,6 +1153,259 @@ def resolve_approval(
         approval.id,
         "approval_resolved",
         {"decision_id": str(decision.id), "outcome": outcome},
+    )
+    db.commit()
+    db.refresh(approval)
+    return approval
+
+
+def assign_approval(
+    db: Session,
+    tenant_id: UUID,
+    approval_id: UUID,
+    actor_user_id: UUID,
+    actor_roles: set[str],
+    assignee_user_id: UUID,
+) -> ApprovalTask:
+    actor = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == actor_user_id,
+            User.status == "active",
+        )
+    )
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        )
+    )
+    if actor is None or tenant is None:
+        raise DecisionForbidden("Actor or tenant is inactive")
+    actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    if "admin" not in actor_roles:
+        raise DecisionForbidden("Tenant admin role is required for assignment")
+    approval = db.scalar(
+        select(ApprovalTask)
+        .where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.id == approval_id,
+        )
+        .with_for_update()
+    )
+    if approval is None:
+        raise DecisionNotFound("Approval task not found")
+    if approval.status not in {"pending", "assigned", "escalated"}:
+        raise DecisionConflict("Only unresolved approvals can be assigned")
+    if approval.due_date is not None and approval.due_date <= _utcnow():
+        approval.status = "expired"
+        approval.resolved_at = _utcnow()
+        db.commit()
+        db.refresh(approval)
+        raise DecisionConflict("Approval task is expired")
+
+    assignee = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == assignee_user_id,
+            User.status == "active",
+        )
+    )
+    if assignee is None:
+        raise DecisionForbidden("Assignee must be an active tenant user")
+    decision = db.scalar(
+        select(Decision).where(
+            Decision.tenant_id == tenant_id,
+            Decision.id == approval.decision_id,
+        )
+    )
+    if decision is None:
+        raise DecisionNotFound("Decision not found")
+    if decision.authorization_status != "authoritative":
+        raise DecisionForbidden("The decision is no longer authoritative")
+    required_roles = decision.policy_snapshot.get("rules", {}).get(
+        "approval_roles"
+    )
+    if not isinstance(required_roles, list):
+        raise DecisionForbidden("The approval role policy is invalid")
+    assignee_roles = set(get_user_roles(db, assignee.id, tenant_id))
+    if not assignee_roles.intersection(set(required_roles)):
+        raise DecisionForbidden(
+            "Assignee does not satisfy the configured approval roles"
+        )
+
+    approval.assigned_to = assignee.id
+    approval.assigned_at = _utcnow()
+    approval.status = "assigned"
+    _audit(
+        db,
+        tenant_id,
+        actor_user_id,
+        "approval_task",
+        approval.id,
+        "approval_assigned",
+        {"assigned_to": str(assignee.id), "required_roles": required_roles},
+    )
+    db.commit()
+    db.refresh(approval)
+    return approval
+
+
+def escalate_approval(
+    db: Session,
+    tenant_id: UUID,
+    approval_id: UUID,
+    actor_user_id: UUID,
+    actor_roles: set[str],
+) -> ApprovalTask:
+    actor = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == actor_user_id,
+            User.status == "active",
+        )
+    )
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        )
+    )
+    if actor is None or tenant is None:
+        raise DecisionForbidden("Actor or tenant is inactive")
+    actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    if "admin" not in actor_roles:
+        raise DecisionForbidden("Tenant admin role is required for escalation")
+    approval = db.scalar(
+        select(ApprovalTask)
+        .where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.id == approval_id,
+        )
+        .with_for_update()
+    )
+    if approval is None:
+        raise DecisionNotFound("Approval task not found")
+    if approval.status not in {"pending", "assigned", "escalated"}:
+        raise DecisionConflict("Only unresolved approvals can be escalated")
+    decision = db.scalar(
+        select(Decision).where(
+            Decision.tenant_id == tenant_id,
+            Decision.id == approval.decision_id,
+        )
+    )
+    if decision is None:
+        raise DecisionNotFound("Decision not found")
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == approval.request_id,
+        )
+    )
+    if request is None:
+        raise DecisionNotFound("Request not found")
+    if request.status != RequestStatus.IN_REVIEW.value:
+        raise DecisionForbidden("Request is not awaiting approval")
+    revalidate_decision_policy(
+        db,
+        tenant_id,
+        request.request_type,
+        decision,
+    )
+    now = _utcnow()
+    if approval.due_date is not None and approval.due_date <= now:
+        approval.status = "expired"
+        approval.resolved_at = now
+        db.commit()
+        raise DecisionConflict("Approval task is expired")
+    approval.status = "escalated"
+    approval.escalated_at = now
+    approval.escalation_count += 1
+    _audit(
+        db,
+        tenant_id,
+        actor_user_id,
+        "approval_task",
+        approval.id,
+        "approval_escalated",
+        {"escalation_count": approval.escalation_count},
+    )
+    db.commit()
+    db.refresh(approval)
+    return approval
+
+
+def cancel_approval(
+    db: Session,
+    tenant_id: UUID,
+    approval_id: UUID,
+    actor_user_id: UUID,
+    actor_roles: set[str],
+) -> ApprovalTask:
+    actor = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == actor_user_id,
+            User.status == "active",
+        )
+    )
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        )
+    )
+    if actor is None or tenant is None:
+        raise DecisionForbidden("Actor or tenant is inactive")
+    actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    if "admin" not in actor_roles:
+        raise DecisionForbidden("Tenant admin role is required for cancellation")
+    approval = db.scalar(
+        select(ApprovalTask)
+        .where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.id == approval_id,
+        )
+        .with_for_update()
+    )
+    if approval is None:
+        raise DecisionNotFound("Approval task not found")
+    if approval.status not in {"pending", "assigned", "escalated"}:
+        raise DecisionConflict("Only unresolved approvals can be cancelled")
+    decision = db.scalar(
+        select(Decision).where(
+            Decision.tenant_id == tenant_id,
+            Decision.id == approval.decision_id,
+        )
+    )
+    if decision is None:
+        raise DecisionNotFound("Decision not found")
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == approval.request_id,
+        )
+    )
+    if request is None:
+        raise DecisionNotFound("Request not found")
+    if request.status != RequestStatus.IN_REVIEW.value:
+        raise DecisionForbidden("Request is not awaiting approval")
+    revalidate_decision_policy(
+        db,
+        tenant_id,
+        request.request_type,
+        decision,
+    )
+    approval.status = "cancelled"
+    approval.resolved_at = _utcnow()
+    _audit(
+        db,
+        tenant_id,
+        actor_user_id,
+        "approval_task",
+        approval.id,
+        "approval_cancelled",
+        {},
     )
     db.commit()
     db.refresh(approval)

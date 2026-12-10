@@ -79,7 +79,7 @@ def postgres_workflow_db(monkeypatch):
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "2d7a4e91c6b3":
+    if current != "6f7a8b9c0d11":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be migrated to Module 7 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)

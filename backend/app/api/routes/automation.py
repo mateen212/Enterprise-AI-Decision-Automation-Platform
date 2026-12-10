@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from backend.app.automation.mock_purchase_order import (
@@ -26,6 +26,8 @@ class MockPurchaseOrderExecute(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision_id: UUID | None = None
+    workflow_run_id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 def _action_response(action: AutomationAction) -> dict:
@@ -59,7 +61,10 @@ def execute_purchase_order(
             tenant_id,
             request_id,
             current_user.id,
+            actor_roles=roles,
             decision_id=body.decision_id,
+            workflow_run_id=body.workflow_run_id,
+            idempotency_key=body.idempotency_key,
         )
     except ActionNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
@@ -108,6 +113,7 @@ def reconcile_purchase_order(
             tenant_id,
             request_id,
             current_user.id,
+            actor_roles=roles,
         )
     except ActionNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error

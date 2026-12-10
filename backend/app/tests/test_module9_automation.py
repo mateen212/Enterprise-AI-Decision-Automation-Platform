@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 import os
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -10,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.automation.mock_purchase_order import (
     ACTION_TYPE,
+    ActionConflict,
     ActionForbidden,
     MockPurchaseOrderAdapter,
     execute_mock_purchase_order,
@@ -21,6 +23,9 @@ from backend.app.models import (
     AutomationAction,
     BusinessRequest,
     Decision,
+    Policy,
+    Role,
+    UserRole,
     RequestStatus,
     Tenant,
     User,
@@ -59,6 +64,18 @@ def create_action_context(db, *, decision_outcome="approved"):
             status="active",
         )
     )
+    admin_role = db.scalar(select(Role).where(Role.name == "admin"))
+    if admin_role is None:
+        admin_role = Role(name="admin")
+        db.add(admin_role)
+        db.flush()
+    db.add(
+        UserRole(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            role_id=admin_role.id,
+        )
+    )
     db.flush()
     request = BusinessRequest(
         tenant_id=tenant_id,
@@ -90,6 +107,28 @@ def create_action_context(db, *, decision_outcome="approved"):
     )
     db.add(run)
     db.flush()
+    rules = {
+        "auto_approve_limit": 5000.0,
+        "human_review_above": 8000.0,
+        "require_human_review_for_elevated_risk": True,
+        "reject_policy_conflicts": True,
+        "approval_due_hours": 72,
+        "approval_roles": ["admin", "approver"],
+    }
+    policy = Policy(
+        tenant_id=tenant_id,
+        policy_type="purchase_request",
+        version="v1",
+        rules=rules,
+        active=True,
+        effective_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+    )
+    db.add(policy)
+    db.flush()
+    payload_hash = __import__(
+        "backend.app.decisions.payload",
+        fromlist=["canonical_decision_payload"],
+    ).canonical_decision_payload(request.payload)
     decision = Decision(
         tenant_id=tenant_id,
         request_id=request.id,
@@ -97,6 +136,12 @@ def create_action_context(db, *, decision_outcome="approved"):
         outcome=decision_outcome,
         rule_version="v1",
         explanation="Test decision",
+        policy_id=policy.id,
+        policy_version=policy.version,
+        policy_snapshot={"id": str(policy.id), "version": "v1", "rules": rules},
+        evidence_snapshot={"workflow_id": str(run.id), "request_id": str(request.id)},
+        authorization_status="authoritative",
+        payload_hash=payload_hash,
     )
     db.add(decision)
     db.flush()
@@ -109,10 +154,26 @@ def create_action_context(db, *, decision_outcome="approved"):
                 assigned_to=None,
                 status="pending",
                 comments=None,
+                due_date=datetime.now(timezone.utc) + timedelta(hours=72),
+                payload_hash=payload_hash,
             )
         )
     db.commit()
     return tenant_id, user_id, request, decision
+
+
+def test_payload_change_before_first_execution_is_rejected(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    request.payload = {**request.payload, "amount": 900}
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="payload changed"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
 
 
 def test_mock_purchase_order_is_authorized_and_idempotent(automation_db):
@@ -145,6 +206,20 @@ def test_mock_purchase_order_is_authorized_and_idempotent(automation_db):
         )
     ) == action.id
 
+    changed_request_payload = dict(request.payload)
+    changed_request_payload["amount"] = 999
+    request.payload = changed_request_payload
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="payload changed"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+            idempotency_key=action.idempotency_key,
+        )
+
 
 def test_unapproved_and_cross_tenant_actions_fail_closed(automation_db):
     tenant_id, user_id, request, decision = create_action_context(
@@ -161,7 +236,7 @@ def test_unapproved_and_cross_tenant_actions_fail_closed(automation_db):
         )
     from backend.app.automation.mock_purchase_order import ActionNotFound
 
-    with pytest.raises(ActionNotFound, match="not found"):
+    with pytest.raises(ActionForbidden, match="inactive"):
         execute_mock_purchase_order(
             automation_db,
             uuid4(),
@@ -175,7 +250,7 @@ def test_human_approval_is_required_before_execution(automation_db):
         automation_db,
         decision_outcome="requires_human_review",
     )
-    with pytest.raises(ActionForbidden, match="human approver"):
+    with pytest.raises(ActionForbidden, match="not approved"):
         execute_mock_purchase_order(
             automation_db,
             tenant_id,
@@ -190,6 +265,30 @@ def test_human_approval_is_required_before_execution(automation_db):
         )
     )
     approval.status = "approved"
+    approval.resolved_at = datetime.now(timezone.utc)
+    approver_id = uuid4()
+    automation_db.add(
+        User(
+            id=approver_id,
+            tenant_id=tenant_id,
+            email=f"{approver_id}@example.test",
+            password_hash="test-only",
+            status="active",
+        )
+    )
+    role = Role(name="approver")
+    automation_db.add(role)
+    automation_db.flush()
+    automation_db.add(
+        UserRole(
+            tenant_id=tenant_id,
+            user_id=approver_id,
+            role_id=role.id,
+        )
+    )
+    approval.decision_actor_id = approver_id
+    automation_db.commit()
+    request.status = "approved"
     automation_db.commit()
     action, created = execute_mock_purchase_order(
         automation_db,
@@ -200,6 +299,119 @@ def test_human_approval_is_required_before_execution(automation_db):
     )
     assert created is True
     assert action.status == "completed"
+
+
+def test_direct_service_rejects_actor_without_admin_role(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    automation_db.execute(
+        delete(UserRole).where(
+            UserRole.tenant_id == tenant_id,
+            UserRole.user_id == user_id,
+        )
+    )
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="admin role"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
+
+
+def test_cancelled_and_rejected_requests_cannot_execute(automation_db):
+    for rejected_status in ("cancelled", "rejected", "submitted", "in_review"):
+        tenant_id, user_id, request, decision = create_action_context(automation_db)
+        request.status = rejected_status
+        automation_db.commit()
+        with pytest.raises(ActionForbidden, match="not approved"):
+            execute_mock_purchase_order(
+                automation_db,
+                tenant_id,
+                request.id,
+                user_id,
+                decision_id=decision.id,
+            )
+
+
+def test_approval_role_revocation_blocks_execution(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(
+        automation_db,
+        decision_outcome="requires_human_review",
+    )
+    approver_id = uuid4()
+    automation_db.add(
+        User(
+            id=approver_id,
+            tenant_id=tenant_id,
+            email=f"{approver_id}@example.test",
+            password_hash="test-only",
+            status="active",
+        )
+    )
+    role = Role(name="approver")
+    automation_db.add(role)
+    automation_db.flush()
+    user_role = UserRole(
+        tenant_id=tenant_id,
+        user_id=approver_id,
+        role_id=role.id,
+    )
+    automation_db.add(user_role)
+    automation_db.flush()
+    approval = automation_db.scalar(
+        select(ApprovalTask).where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.decision_id == decision.id,
+        )
+    )
+    approval.status = "approved"
+    approval.resolved_at = datetime.now(timezone.utc)
+    approval.decision_actor_id = approver_id
+    approval.due_date = datetime.now(timezone.utc) + timedelta(hours=72)
+    automation_db.commit()
+    request.status = "approved"
+    automation_db.commit()
+
+    automation_db.delete(user_role)
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="no longer satisfies"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
+
+
+def test_payload_change_before_reconciliation_keeps_action_failed(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+
+    class FailingAdapter:
+        def create(self, tenant_id, request):
+            raise RuntimeError("uncertain")
+
+    action, _ = execute_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+        decision_id=decision.id,
+        adapter=FailingAdapter(),
+    )
+    request.payload = {**request.payload, "amount": 777}
+    automation_db.commit()
+    reconciled = reconcile_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+    )
+    assert reconciled.status == "failed"
+    assert reconciled.result.get("reconciliation_error")
+    assert automation_db.get(AutomationAction, action.id).status == "failed"
 
 
 def test_adapter_failure_is_persisted_and_reconciled(automation_db):
@@ -261,7 +473,7 @@ def postgres_automation_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "4a9d7f2b6c13":
+    if current != "6f7a8b9c0d11":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be at Module 9 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -310,6 +522,18 @@ def create_postgres_action_context(session_factory, cleanup_ids, label):
                 status="active",
             )
         )
+        admin_role = db.scalar(select(Role).where(Role.name == "admin"))
+        if admin_role is None:
+            admin_role = Role(name="admin")
+            db.add(admin_role)
+            db.flush()
+        db.add(
+            UserRole(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                role_id=admin_role.id,
+            )
+        )
         db.flush()
         request = BusinessRequest(
             tenant_id=tenant_id,
@@ -336,6 +560,27 @@ def create_postgres_action_context(session_factory, cleanup_ids, label):
         )
         db.add(run)
         db.flush()
+        rules = {
+            "auto_approve_limit": 5000.0,
+            "human_review_above": 8000.0,
+            "require_human_review_for_elevated_risk": True,
+            "reject_policy_conflicts": True,
+            "approval_due_hours": 72,
+            "approval_roles": ["admin", "approver"],
+        }
+        policy = Policy(
+            tenant_id=tenant_id,
+            policy_type="purchase_request",
+            version="v1",
+            rules=rules,
+            active=True,
+        )
+        db.add(policy)
+        db.flush()
+        payload_hash = __import__(
+            "backend.app.decisions.payload",
+            fromlist=["canonical_decision_payload"],
+        ).canonical_decision_payload(request.payload)
         decision = Decision(
             tenant_id=tenant_id,
             request_id=request.id,
@@ -343,6 +588,12 @@ def create_postgres_action_context(session_factory, cleanup_ids, label):
             outcome="approved",
             rule_version="v1",
             explanation="Authorized test purchase",
+            policy_id=policy.id,
+            policy_version=policy.version,
+            policy_snapshot={"id": str(policy.id), "version": "v1", "rules": rules},
+            evidence_snapshot={"workflow_id": str(run.id), "request_id": str(request.id)},
+            authorization_status="authoritative",
+            payload_hash=payload_hash,
         )
         db.add(decision)
         db.commit()

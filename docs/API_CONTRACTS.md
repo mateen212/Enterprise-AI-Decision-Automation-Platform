@@ -115,3 +115,15 @@ fails closed rather than being silently converted into authorization.
 The mock adapter never calls a live provider and creates no payment or financial
 event. An action requires an approved Module 8 decision or an approved human
 approval task. Repeated execution returns the existing tenant-scoped action.
+
+Execution accepts optional `workflow_run_id` and `idempotency_key`. Wrong
+workflow binding or idempotency-key reuse with different payload data is
+rejected.
+
+Execution/reconciliation rejects cancelled or otherwise ineligible requests,
+expired/deactivated policies, revoked decisions and approvals whose actor no
+longer has an eligible role.
+
+Execution and reconciliation also reject request payload changes after decision
+evaluation or approval. The server compares canonical purchase payload hashes;
+callers cannot supply or replace the hash.

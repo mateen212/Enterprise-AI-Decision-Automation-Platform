@@ -13,7 +13,14 @@ from backend.app.decisions.service import (
     list_approval_tasks,
     resolve_approval,
     upsert_purchase_policy,
+    activate_purchase_policy,
+    deactivate_purchase_policy,
+    assign_approval,
+    escalate_approval,
+    cancel_approval,
+    list_purchase_policies,
 )
+from datetime import datetime
 from backend.app.db.session import get_db
 from backend.app.identity.dependencies import (
     get_current_tenant_id,
@@ -31,6 +38,22 @@ class PolicyCreate(BaseModel):
 
     version: str = Field(min_length=1, max_length=40)
     rules: dict
+    activate: bool = False
+    effective_at: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class PolicyActivate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effective_at: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class ApprovalAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assigned_to: UUID
 
 
 class ApprovalResolve(BaseModel):
@@ -48,6 +71,10 @@ def _policy_response(policy: Policy) -> dict:
         "version": policy.version,
         "rules": policy.rules,
         "active": policy.active,
+        "effective_at": policy.effective_at,
+        "expires_at": policy.expires_at,
+        "activated_at": policy.activated_at,
+        "deactivated_at": policy.deactivated_at,
     }
 
 
@@ -76,6 +103,9 @@ def _approval_response(approval: ApprovalTask) -> dict:
         "due_date": approval.due_date,
         "decision_actor_id": approval.decision_actor_id,
         "resolved_at": approval.resolved_at,
+        "assigned_at": approval.assigned_at,
+        "escalated_at": approval.escalated_at,
+        "escalation_count": approval.escalation_count,
     }
 
 
@@ -96,10 +126,71 @@ def configure_purchase_policy(
             current_user.id,
             body.rules,
             body.version,
+            effective_at=body.effective_at,
+            expires_at=body.expires_at,
+            activate=body.activate,
         )
     except DecisionConflict as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return _policy_response(policy)
+
+
+@router.post("/policies/purchase/{policy_id}/activate")
+def activate_policy(
+    policy_id: UUID,
+    body: PolicyActivate,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    if "admin" not in set(get_user_roles(db, current_user.id, tenant_id)):
+        raise HTTPException(status_code=403, detail="Tenant admin role is required")
+    try:
+        policy = activate_purchase_policy(
+            db,
+            tenant_id,
+            current_user.id,
+            policy_id,
+            effective_at=body.effective_at,
+            expires_at=body.expires_at,
+        )
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except DecisionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return _policy_response(policy)
+
+
+@router.post("/policies/purchase/{policy_id}/deactivate")
+def deactivate_policy(
+    policy_id: UUID,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    if "admin" not in set(get_user_roles(db, current_user.id, tenant_id)):
+        raise HTTPException(status_code=403, detail="Tenant admin role is required")
+    try:
+        policy = deactivate_purchase_policy(
+            db,
+            tenant_id,
+            current_user.id,
+            policy_id,
+        )
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return _policy_response(policy)
+
+
+@router.get("/policies/purchase")
+def list_policies(
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    return [
+        _policy_response(policy)
+        for policy in list_purchase_policies(db, tenant_id)
+    ]
 
 
 @router.post("/decisions/purchase/{request_id}", status_code=201)
@@ -145,6 +236,10 @@ def get_approvals(
 ):
     if status_value is not None and status_value not in {
         "pending",
+        "assigned",
+        "escalated",
+        "expired",
+        "cancelled",
         "approved",
         "rejected",
     }:
@@ -173,6 +268,83 @@ def resolve_purchase_approval(
             roles,
             body.outcome,
             body.comments,
+        )
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except DecisionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return _approval_response(approval)
+
+
+@router.post("/approvals/{approval_id}/assign")
+def assign_purchase_approval(
+    approval_id: UUID,
+    body: ApprovalAssignment,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    try:
+        approval = assign_approval(
+            db,
+            tenant_id,
+            approval_id,
+            current_user.id,
+            roles,
+            body.assigned_to,
+        )
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except DecisionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return _approval_response(approval)
+
+
+@router.post("/approvals/{approval_id}/escalate")
+def escalate_purchase_approval(
+    approval_id: UUID,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    try:
+        approval = escalate_approval(
+            db,
+            tenant_id,
+            approval_id,
+            current_user.id,
+            roles,
+        )
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except DecisionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return _approval_response(approval)
+
+
+@router.post("/approvals/{approval_id}/cancel")
+def cancel_purchase_approval(
+    approval_id: UUID,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    try:
+        approval = cancel_approval(
+            db,
+            tenant_id,
+            approval_id,
+            current_user.id,
+            roles,
         )
     except DecisionNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
