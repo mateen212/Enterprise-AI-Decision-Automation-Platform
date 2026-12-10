@@ -20,6 +20,7 @@ from backend.app.models import (
 )
 from backend.app.decisions.service import (
     DecisionForbidden,
+    decision_prediction_evidence_valid,
     revalidate_decision_policy,
 )
 from backend.app.decisions.payload import canonical_decision_payload
@@ -162,6 +163,10 @@ def _authorized_decision(
         )
     except DecisionForbidden as error:
         raise ActionForbidden(str(error)) from error
+    if not decision_prediction_evidence_valid(
+        db, tenant_id, request, decision.workflow_run_id
+    ):
+        raise ActionForbidden("Prediction evidence is missing, stale, or unverified")
     if decision.outcome == "approved":
         return request, decision
     if decision.outcome not in {"requires_human_review", "held"}:

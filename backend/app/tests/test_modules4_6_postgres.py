@@ -63,7 +63,7 @@ def postgres_context(tmp_path, monkeypatch):
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "9c4b2a1f7e60":
+    if current != "a73e91c5d042":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be migrated to current head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)

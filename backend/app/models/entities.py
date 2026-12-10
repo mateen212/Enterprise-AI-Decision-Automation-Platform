@@ -764,6 +764,19 @@ class MLPrediction(Base):
             "(confidence IS NULL OR (confidence >= 0 AND confidence <= 1))",
             name="ck_ml_predictions_confidence",
         ),
+        CheckConstraint(
+            "payload_hash IS NULL OR payload_hash ~ '^[0-9a-f]{64}$'",
+            name="ck_ml_predictions_payload_hash",
+        ).ddl_if(dialect="postgresql"),
+        CheckConstraint(
+            "created_at_provenance IN ('unknown','application_prediction')",
+            name="ck_ml_predictions_timestamp_provenance",
+        ),
+        CheckConstraint(
+            "NOT created_at_verified OR "
+            "(created_at IS NOT NULL AND created_at_provenance = 'application_prediction')",
+            name="ck_ml_predictions_timestamp_verified",
+        ),
         UniqueConstraint(
             "tenant_id",
             "workflow_run_id",
@@ -808,6 +821,8 @@ class MLPrediction(Base):
 
     workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
+    payload_hash: Mapped[str | None] = mapped_column(String(64))
+
     model_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         nullable=False,
@@ -832,6 +847,20 @@ class MLPrediction(Base):
         DateTime(timezone=True),
         default=utcnow,
         nullable=False,
+    )
+
+    created_at_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+
+    created_at_provenance: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="unknown",
+        server_default="unknown",
     )
 
 

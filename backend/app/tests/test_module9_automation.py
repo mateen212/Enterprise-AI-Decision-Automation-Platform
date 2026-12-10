@@ -25,6 +25,9 @@ from backend.app.models import (
     AutomationAction,
     BusinessRequest,
     Decision,
+    MLModel,
+    MLModelDeployment,
+    MLPrediction,
     Policy,
     Role,
     UserRole,
@@ -109,6 +112,24 @@ def create_action_context(db, *, decision_outcome="approved"):
     )
     db.add(run)
     db.flush()
+    model_id = uuid4()
+    db.add(MLModel(
+        id=model_id, tenant_id=tenant_id, task_type="purchase_risk",
+        model_name="test", version="v1", status="active",
+        artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
+    ))
+    db.flush()
+    db.add(MLModelDeployment(
+        tenant_id=tenant_id, task_type="purchase_risk", model_id=model_id,
+    ))
+    db.add(MLPrediction(
+        tenant_id=tenant_id, request_id=request.id, workflow_run_id=run.id,
+        payload_hash=canonical_decision_payload(request.payload),
+        model_id=model_id, prediction="low", confidence=0.95,
+        features_summary={"amount": request.payload["amount"]},
+        created_at=datetime.now(timezone.utc), created_at_verified=True,
+        created_at_provenance="application_prediction",
+    ))
     rules = {
         "auto_approve_limit": 5000.0,
         "human_review_above": 8000.0,
@@ -339,6 +360,20 @@ def test_mock_purchase_order_is_authorized_and_idempotent(automation_db):
             user_id,
             decision_id=decision.id,
             idempotency_key=action.idempotency_key,
+        )
+
+
+def test_automation_rechecks_prediction_freshness(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    prediction = automation_db.scalar(select(MLPrediction).where(
+        MLPrediction.tenant_id == tenant_id,
+        MLPrediction.request_id == request.id,
+    ))
+    prediction.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="stale"):
+        execute_mock_purchase_order(
+            automation_db, tenant_id, request.id, user_id, decision_id=decision.id,
         )
 
 
@@ -622,7 +657,7 @@ def postgres_automation_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "9c4b2a1f7e60":
+    if current != "a73e91c5d042":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be at Module 9 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -709,6 +744,24 @@ def create_postgres_action_context(session_factory, cleanup_ids, label):
         )
         db.add(run)
         db.flush()
+        model_id = uuid4()
+        db.add(MLModel(
+            id=model_id, tenant_id=tenant_id, task_type="purchase_risk",
+            model_name="test", version="v1", status="active",
+            artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
+        ))
+        db.flush()
+        db.add(MLModelDeployment(
+            tenant_id=tenant_id, task_type="purchase_risk", model_id=model_id,
+        ))
+        db.add(MLPrediction(
+            tenant_id=tenant_id, request_id=request.id, workflow_run_id=run.id,
+            payload_hash=canonical_decision_payload(request.payload),
+            model_id=model_id, prediction="low", confidence=0.95,
+            features_summary={"amount": request.payload["amount"]},
+            created_at=datetime.now(timezone.utc), created_at_verified=True,
+            created_at_provenance="application_prediction",
+        ))
         rules = {
             "auto_approve_limit": 5000.0,
             "human_review_above": 8000.0,

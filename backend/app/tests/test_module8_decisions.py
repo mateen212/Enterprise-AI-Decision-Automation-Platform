@@ -1,4 +1,4 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -28,6 +28,7 @@ from backend.app.decisions.service import (
     evaluate_workflow_decision,
     validate_purchase_policy,
 )
+from backend.app.decisions.payload import canonical_decision_payload
 from backend.app.models import (
     ApprovalTask,
     AgentTask,
@@ -149,6 +150,26 @@ def create_decision_context(db, amount=1000, policy=True):
     return tenant_id, submitter_id, approver_id, request, run
 
 
+def add_verified_prediction(db, tenant_id, request, run):
+    model_id = uuid4()
+    db.add(MLModel(
+        id=model_id, tenant_id=tenant_id, task_type="purchase_risk",
+        model_name="test", version="v1", status="active",
+        artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
+    ))
+    db.flush()
+    add_active_deployment(db, tenant_id, model_id)
+    db.add(MLPrediction(
+        tenant_id=tenant_id, request_id=request.id, workflow_run_id=run.id,
+        payload_hash=canonical_decision_payload(request.payload),
+        model_id=model_id, prediction="low", confidence=0.95,
+        features_summary={"amount": request.payload["amount"]},
+        created_at=datetime.now(timezone.utc), created_at_verified=True,
+        created_at_provenance="application_prediction",
+    ))
+    db.commit()
+
+
 def test_no_policy_fails_closed_with_approval(decision_db):
     tenant_id, submitter_id, _, request, run = create_decision_context(
         decision_db,
@@ -199,10 +220,13 @@ def test_policy_auto_approval_is_tenant_configured_and_idempotent(decision_db):
             tenant_id=tenant_id,
             request_id=request.id,
             workflow_run_id=run.id,
+            payload_hash=canonical_decision_payload(request.payload),
             model_id=model_id,
             prediction="low",
             confidence=0.95,
             features_summary={"amount": 400},
+            created_at_verified=True,
+            created_at_provenance="application_prediction",
         )
     )
     document_id = uuid4()
@@ -256,13 +280,20 @@ def test_policy_auto_approval_is_tenant_configured_and_idempotent(decision_db):
         )
     )
     decision_db.commit()
-    first = evaluate_purchase_decision(
-        decision_db,
-        tenant_id,
-        request.id,
-        actor_user_id=submitter_id,
-        workflow_run_id=run.id,
+    current_user = decision_db.get(User, submitter_id)
+
+    def override_db():
+        yield decision_db
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: current_user
+    app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    response = TestClient(app).post(
+        f"/api/v1/decisions/purchase/{request.id}",
+        params={"workflow_id": str(run.id)},
     )
+    assert response.status_code == 201
+    first = decision_db.get(Decision, UUID(response.json()["id"]))
     second = evaluate_purchase_decision(
         decision_db,
         tenant_id,
@@ -307,10 +338,13 @@ def test_elevated_prediction_routes_to_human_review(decision_db):
             tenant_id=tenant_id,
             request_id=request.id,
             workflow_run_id=run.id,
+            payload_hash=canonical_decision_payload(request.payload),
             model_id=model_id,
             prediction="elevated",
             confidence=0.99,
             features_summary={"amount": 1000},
+            created_at_verified=True,
+            created_at_provenance="application_prediction",
         )
     )
     document_id = uuid4()
@@ -458,10 +492,13 @@ def test_policy_conflict_rejection_is_not_overridden_by_human(decision_db):
             tenant_id=tenant_id,
             request_id=request.id,
             workflow_run_id=run.id,
+            payload_hash=canonical_decision_payload(request.payload),
             model_id=model_id,
             prediction="low",
             confidence=0.95,
             features_summary={"amount": 1000},
+            created_at_verified=True,
+            created_at_provenance="application_prediction",
         )
     )
     decision_db.commit()
@@ -588,6 +625,7 @@ def test_approval_resolution_prevents_self_approval_and_duplicate_resolution(dec
         decision_db,
         amount=9000,
     )
+    add_verified_prediction(decision_db, tenant_id, request, run)
     decision = evaluate_purchase_decision(
         decision_db,
         tenant_id,
@@ -667,9 +705,9 @@ def postgres_decision_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "9c4b2a1f7e60":
+    if current != "a73e91c5d042":
         engine.dispose()
-        pytest.fail("Disposable PostgreSQL database must be at Module 8 head")
+        pytest.fail("Disposable PostgreSQL database must be at current migration head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     tenant_ids = []
     try:
@@ -1175,6 +1213,120 @@ def test_invalid_prediction_confidence_is_not_auto_approved(decision_db):
         assert decision.outcome == "held"
 
 
+def test_unverified_prediction_timestamp_is_not_auto_approved(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db, amount=400
+    )
+    add_verified_prediction(decision_db, tenant_id, request, run)
+    prediction = decision_db.scalar(select(MLPrediction).where(
+        MLPrediction.tenant_id == tenant_id, MLPrediction.request_id == request.id,
+    ))
+    prediction.created_at_verified = False
+    prediction.created_at_provenance = "unknown"
+    decision_db.commit()
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+
+
+def test_stale_prediction_timestamp_is_not_auto_approved(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db, amount=400
+    )
+    add_verified_prediction(decision_db, tenant_id, request, run)
+    prediction = decision_db.scalar(select(MLPrediction).where(
+        MLPrediction.tenant_id == tenant_id,
+        MLPrediction.request_id == request.id,
+    ))
+    prediction.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
+    decision_db.commit()
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+
+
+def test_future_prediction_timestamp_is_not_auto_approved(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db, amount=400
+    )
+    add_verified_prediction(decision_db, tenant_id, request, run)
+    prediction = decision_db.scalar(select(MLPrediction).where(
+        MLPrediction.tenant_id == tenant_id, MLPrediction.request_id == request.id,
+    ))
+    prediction.created_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    decision_db.commit()
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+
+
+def test_prediction_bound_to_other_payload_is_not_auto_approved(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db, amount=400
+    )
+    add_verified_prediction(decision_db, tenant_id, request, run)
+    prediction = decision_db.scalar(select(MLPrediction).where(
+        MLPrediction.tenant_id == tenant_id, MLPrediction.request_id == request.id,
+    ))
+    prediction.payload_hash = "0" * 64
+    decision_db.commit()
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+
+
+def test_invalid_prediction_age_configuration_fails_closed(decision_db, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "backend.app.decisions.service.get_settings",
+        lambda: SimpleNamespace(ml_prediction_max_age_hours=float("nan")),
+    )
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db, amount=400
+    )
+    add_verified_prediction(decision_db, tenant_id, request, run)
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+
+
+def test_approval_is_revoked_if_prediction_becomes_stale(decision_db):
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
+        decision_db, amount=9000
+    )
+    add_verified_prediction(decision_db, tenant_id, request, run)
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    approval = decision_db.scalar(select(ApprovalTask).where(
+        ApprovalTask.tenant_id == tenant_id, ApprovalTask.decision_id == decision.id,
+    ))
+    prediction = decision_db.scalar(select(MLPrediction).where(
+        MLPrediction.tenant_id == tenant_id, MLPrediction.request_id == request.id,
+    ))
+    prediction.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
+    decision_db.commit()
+    with pytest.raises(DecisionForbidden, match="stale"):
+        resolve_approval(
+            decision_db, tenant_id, approval.id, approver_id, {"approver"},
+            "approved", "stale evidence test",
+        )
+    assert decision_db.get(Decision, decision.id).authorization_status == "revoked"
+    assert decision_db.get(ApprovalTask, approval.id).status == "cancelled"
+
+
 def test_policy_defaults_and_invalid_values_are_normalized(decision_db):
     normalized = validate_purchase_policy({})
     assert normalized == {
@@ -1550,6 +1702,7 @@ def test_configured_role_is_enforced_not_hardcoded(decision_db):
         decision_db,
         amount=9000,
     )
+    add_verified_prediction(decision_db, tenant_id, request, run)
     policy = decision_db.scalar(
         select(Policy).where(
             Policy.tenant_id == tenant_id,

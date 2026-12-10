@@ -128,6 +128,15 @@ class Settings(BaseSettings):
         le=120.0,
     )
 
+    # Operator-only, provisional default; business owners must validate before production.
+    ml_prediction_max_age_hours: float = Field(
+        default=24.0,
+        alias="ML_PREDICTION_MAX_AGE_HOURS",
+        gt=0.0,
+        le=24.0 * 365,
+        allow_inf_nan=False,
+    )
+
     @model_validator(mode="after")
     def validate_security_settings(self):
         secret_bytes = bytes.fromhex(self.jwt_secret_key)

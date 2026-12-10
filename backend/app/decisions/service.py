@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from pydantic import ValidationError
 
 from backend.app.models import (
     AgentTask,
@@ -19,8 +20,6 @@ from backend.app.models import (
     KnowledgeChunk,
     KnowledgeDocument,
     MLPrediction,
-    MLModel,
-    MLModelDeployment,
     Policy,
     RequestEvent,
     RequestStatus,
@@ -30,6 +29,7 @@ from backend.app.models import (
 )
 from backend.app.identity.service import get_user_roles
 from backend.app.decisions.payload import canonical_decision_payload
+from backend.app.core.config import get_settings
 
 
 POLICY_VERSION_PATTERN = re.compile(r"^v([0-9]+)(?:\.([0-9]+))?$")
@@ -61,6 +61,72 @@ def _utcnow() -> datetime:
 
 def _is_valid_payload_hash(value: str | None) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _prediction_timestamp_is_valid(prediction: MLPrediction | None) -> bool:
+    """Accept only fresh timestamps stamped by the prediction service."""
+    if (
+        prediction is None
+        or prediction.created_at is None
+        or prediction.created_at_verified is not True
+        or prediction.created_at_provenance != "application_prediction"
+    ):
+        return False
+    created_at = prediction.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    now = _utcnow()
+    # Allow at most five minutes of host clock drift between app and database.
+    if created_at > now + timedelta(minutes=5):
+        return False
+    try:
+        max_age = get_settings().ml_prediction_max_age_hours
+    except (ValidationError, ValueError, TypeError):
+        return False
+    if not math.isfinite(float(max_age)) or max_age <= 0:
+        return False
+    return now - created_at <= timedelta(hours=max_age)
+
+
+def decision_prediction_evidence_valid(
+    db: Session,
+    tenant_id: UUID,
+    request: BusinessRequest,
+    workflow_run_id: UUID,
+) -> bool:
+    prediction = db.scalar(
+        select(MLPrediction).where(
+            MLPrediction.tenant_id == tenant_id,
+            MLPrediction.request_id == request.id,
+            MLPrediction.workflow_run_id == workflow_run_id,
+        )
+    )
+    if not _prediction_timestamp_is_valid(prediction):
+        return False
+    if prediction.prediction not in {"low", "elevated"}:
+        return False
+    if prediction.payload_hash != canonical_decision_payload(request.payload):
+        return False
+    confidence = prediction.confidence
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+        or not math.isfinite(float(confidence))
+        or not 0 <= float(confidence) <= 1
+    ):
+        return False
+    model = db.scalar(select(MLModel).where(
+        MLModel.tenant_id == tenant_id,
+        MLModel.id == prediction.model_id,
+        MLModel.task_type == "purchase_risk",
+        MLModel.status == "active",
+    ))
+    deployment = db.scalar(select(MLModelDeployment).where(
+        MLModelDeployment.tenant_id == tenant_id,
+        MLModelDeployment.task_type == "purchase_risk",
+        MLModelDeployment.model_id == prediction.model_id,
+    ))
+    return model is not None and deployment is not None
 
 
 def _audit(
@@ -778,6 +844,11 @@ def _evaluate_purchase_decision(
         )
         evidence_valid = prediction is not None and analysis is not None
         if prediction is not None:
+            evidence_valid = (
+                evidence_valid and _prediction_timestamp_is_valid(prediction)
+            )
+            if prediction.payload_hash != canonical_decision_payload(request.payload):
+                evidence_valid = False
             if (
                 prediction.created_at is None
                 or prediction.prediction not in {"low", "elevated"}
@@ -882,6 +953,11 @@ def _evaluate_purchase_decision(
         )
         prediction_valid = prediction is not None
         if prediction is not None:
+            prediction_valid = (
+                prediction_valid and _prediction_timestamp_is_valid(prediction)
+            )
+            if prediction.payload_hash != decision_payload_hash:
+                prediction_valid = False
             if prediction.prediction not in {"low", "elevated"}:
                 prediction_valid = False
             if prediction.created_at is None:
@@ -913,15 +989,6 @@ def _evaluate_purchase_decision(
             )
             if deployment is None:
                 prediction_valid = False
-            updated_at = request.updated_at
-            created_at = prediction.created_at
-            if updated_at is not None and created_at is not None:
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                if updated_at.tzinfo is None:
-                    updated_at = updated_at.replace(tzinfo=timezone.utc)
-                if created_at < updated_at:
-                    prediction_valid = False
 
         result = None
         analysis_valid = analysis is not None
@@ -1467,6 +1534,10 @@ def resolve_approval(
             request.request_type,
             decision,
         )
+        if not decision_prediction_evidence_valid(
+            db, tenant_id, request, decision.workflow_run_id
+        ):
+            raise DecisionForbidden("Prediction evidence is missing, stale, or unverified")
     except DecisionForbidden as error:
         decision.authorization_status = "revoked"
         decision.revoked_at = now

@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
+from backend.app.decisions.payload import canonical_decision_payload
 from backend.app.ml.schemas import PURCHASE_FEATURES
 from backend.app.models import (
     BusinessRequest,
@@ -303,11 +304,14 @@ def predict_purchase_request(
         tenant_id=tenant_id,
         request_id=request.id,
         workflow_run_id=workflow_run_id,
+        payload_hash=canonical_decision_payload(request.payload),
         model_id=model.id,
         prediction=prediction_label,
         confidence=confidence,
         features_summary=features,
         created_at=datetime.now(timezone.utc),
+        created_at_verified=True,
+        created_at_provenance="application_prediction",
     )
     db.add(prediction)
     db.commit()
