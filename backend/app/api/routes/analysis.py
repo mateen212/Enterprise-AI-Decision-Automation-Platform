@@ -1,0 +1,76 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.db.session import get_db
+from backend.app.identity.dependencies import get_current_tenant_id
+from backend.app.llm.service import (
+    AnalysisUnavailable,
+    analyze_purchase_request,
+    create_provider,
+)
+from backend.app.ml.service import (
+    BusinessRequestNotFound,
+    ModelConfigurationError,
+    ModelUnavailable,
+)
+from backend.app.models import LLMAnalysis
+
+
+router = APIRouter(prefix="/api/v1/analysis", tags=["LLM Analysis"])
+
+
+def _analysis_response(record: LLMAnalysis) -> dict:
+    return {
+        "id": record.id,
+        "tenant_id": record.tenant_id,
+        "request_id": record.request_id,
+        "provider": record.provider_name,
+        "model": record.model_name,
+        "prompt_version": record.prompt_version,
+        "analysis": record.result_json,
+        "created_at": record.created_at,
+    }
+
+
+@router.post("/purchase/{request_id}")
+def analyze_purchase(
+    request_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    try:
+        record = analyze_purchase_request(
+            db,
+            tenant_id,
+            request_id,
+            provider=create_provider(),
+        )
+    except BusinessRequestNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ModelUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ModelConfigurationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except AnalysisUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return _analysis_response(record)
+
+
+@router.get("/{analysis_id}")
+def get_analysis(
+    analysis_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    record = db.scalar(
+        select(LLMAnalysis).where(
+            LLMAnalysis.tenant_id == tenant_id,
+            LLMAnalysis.id == analysis_id,
+        )
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    return _analysis_response(record)

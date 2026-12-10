@@ -84,6 +84,50 @@ class Settings(BaseSettings):
         alias="ETL_SOURCE_SSLROOTCERT",
     )
 
+    knowledge_storage_root: str = Field(
+        default="/app/data/knowledge",
+        alias="KNOWLEDGE_STORAGE_ROOT",
+    )
+
+    knowledge_max_upload_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        alias="KNOWLEDGE_MAX_UPLOAD_BYTES",
+        ge=1024,
+        le=50 * 1024 * 1024,
+    )
+
+    embedding_model_name: str = Field(
+        default="sentence-transformers/all-MiniLM-L6-v2",
+        alias="EMBEDDING_MODEL_NAME",
+    )
+
+    embedding_cache_dir: str = Field(
+        default="/app/models/artifacts/huggingface",
+        alias="EMBEDDING_CACHE_DIR",
+    )
+
+    model_artifact_root: str = Field(
+        default="/app/models/artifacts/classifiers",
+        alias="MODEL_ARTIFACT_ROOT",
+    )
+
+    ollama_base_url: str = Field(
+        default="http://host.docker.internal:11434",
+        alias="OLLAMA_BASE_URL",
+    )
+
+    ollama_model: str = Field(
+        default="qwen2.5:3b",
+        alias="OLLAMA_MODEL",
+    )
+
+    ollama_timeout_seconds: float = Field(
+        default=30.0,
+        alias="OLLAMA_TIMEOUT_SECONDS",
+        ge=1.0,
+        le=120.0,
+    )
+
     @model_validator(mode="after")
     def validate_security_settings(self):
         secret_bytes = bytes.fromhex(self.jwt_secret_key)

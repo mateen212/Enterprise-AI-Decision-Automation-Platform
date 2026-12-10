@@ -1,0 +1,269 @@
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import joblib
+from sklearn.feature_extraction import DictVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from backend.app.core.config import get_settings
+from backend.app.ml.schemas import PURCHASE_FEATURES
+from backend.app.models import (
+    BusinessRequest,
+    MLModel,
+    MLModelDeployment,
+    MLPrediction,
+    Tenant,
+)
+
+
+TASK_TYPE = "purchase_risk"
+MINIMUM_ACTIVATION_ACCURACY = 0.6
+
+
+class ModelConfigurationError(ValueError):
+    pass
+
+
+class ModelUnavailable(RuntimeError):
+    pass
+
+
+class ModelArtifactUnavailable(RuntimeError):
+    pass
+
+
+class BusinessRequestNotFound(LookupError):
+    pass
+
+
+def _artifact_path(tenant_id: UUID, model_id: UUID) -> Path:
+    root = Path(get_settings().model_artifact_root).resolve()
+    path = (root / str(tenant_id) / f"{model_id.hex}.joblib").resolve()
+    if not path.is_relative_to(root):
+        raise ModelConfigurationError("Model artifact path escaped its root")
+    return path
+
+
+def _canonical_training_data(examples: list[dict]) -> str:
+    return json.dumps(
+        examples,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+
+
+def train_purchase_model(
+    db: Session,
+    tenant_id: UUID,
+    examples: list[dict],
+) -> MLModel:
+    labels = [example["label"] for example in examples]
+    distribution = Counter(labels)
+    if len(distribution) < 2 or min(distribution.values()) < 2:
+        raise ModelConfigurationError(
+            "Training requires at least two examples for each of two labels"
+        )
+    features = [example["features"] for example in examples]
+    x_train, x_test, y_train, y_test = train_test_split(
+        features,
+        labels,
+        test_size=0.25,
+        random_state=42,
+        stratify=labels,
+    )
+    pipeline = Pipeline(
+        [
+            ("vectorizer", DictVectorizer(sparse=True)),
+            (
+                "classifier",
+                LogisticRegression(
+                    max_iter=1000,
+                    class_weight="balanced",
+                    random_state=42,
+                ),
+            ),
+        ]
+    )
+    pipeline.fit(x_train, y_train)
+    accuracy = float(accuracy_score(y_test, pipeline.predict(x_test)))
+    model_id = uuid4()
+    artifact = _artifact_path(tenant_id, model_id)
+    artifact.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    joblib.dump(pipeline, artifact)
+    artifact.chmod(0o600)
+    canonical_data = _canonical_training_data(examples)
+    model = MLModel(
+        id=model_id,
+        tenant_id=tenant_id,
+        task_type=TASK_TYPE,
+        model_name="purchase_risk_logistic_regression",
+        version=f"v1-{model_id.hex[:12]}",
+        status="candidate",
+        metadata_json={
+            "algorithm": "DictVectorizer+LogisticRegression",
+            "training_samples": len(examples),
+            "label_distribution": dict(distribution),
+        },
+        artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
+        training_data_hash=hashlib.sha256(
+            canonical_data.encode("utf-8")
+        ).hexdigest(),
+        metrics_json={
+            "holdout_accuracy": accuracy,
+            "holdout_samples": len(y_test),
+        },
+        trained_at=datetime.now(timezone.utc),
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(model)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        artifact.unlink(missing_ok=True)
+        raise
+    db.refresh(model)
+    return model
+
+
+def activate_purchase_model(
+    db: Session,
+    tenant_id: UUID,
+    model_id: UUID,
+) -> MLModel:
+    db.execute(
+        select(Tenant.id)
+        .where(Tenant.id == tenant_id)
+        .with_for_update()
+    ).one()
+    model = db.scalar(
+        select(MLModel).where(
+            MLModel.tenant_id == tenant_id,
+            MLModel.id == model_id,
+            MLModel.task_type == TASK_TYPE,
+        )
+    )
+    if model is None:
+        raise ModelUnavailable("Model not found")
+    expected_artifact_key = f"{tenant_id}/{model.id.hex}.joblib"
+    if (
+        model.artifact_key != expected_artifact_key
+        or not _artifact_path(tenant_id, model.id).is_file()
+    ):
+        raise ModelArtifactUnavailable("Candidate model artifact is unavailable")
+    if not model.metrics_json or (
+        float(model.metrics_json.get("holdout_accuracy", 0.0))
+        < MINIMUM_ACTIVATION_ACCURACY
+    ):
+        raise ModelConfigurationError(
+            "Model does not meet the minimum holdout accuracy for activation"
+        )
+    deployment = db.get(MLModelDeployment, (tenant_id, TASK_TYPE))
+    if deployment is None:
+        deployment = MLModelDeployment(
+            tenant_id=tenant_id,
+            task_type=TASK_TYPE,
+            model_id=model.id,
+        )
+        db.add(deployment)
+    else:
+        deployment.model_id = model.id
+    db.execute(
+        MLModel.__table__.update()
+        .where(
+            MLModel.tenant_id == tenant_id,
+            MLModel.task_type == TASK_TYPE,
+        )
+        .values(status="retired")
+    )
+    model.status = "active"
+    db.commit()
+    db.refresh(model)
+    return model
+
+
+def purchase_features(payload: dict) -> dict[str, str | float]:
+    result: dict[str, str | float] = {}
+    for key in PURCHASE_FEATURES:
+        value = payload.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            result[key] = float(value)
+        elif isinstance(value, str) and value.strip():
+            result[key] = value.strip()[:200]
+    if not result:
+        raise ModelConfigurationError(
+            "Purchase request has no supported structured features"
+        )
+    return result
+
+
+def predict_purchase_request(
+    db: Session,
+    tenant_id: UUID,
+    request_id: UUID,
+) -> tuple[BusinessRequest, MLPrediction, MLModel]:
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == request_id,
+        )
+    )
+    if request is None:
+        raise BusinessRequestNotFound("Business request not found")
+    if request.request_type != "purchase_request":
+        raise ModelConfigurationError("Only purchase requests are supported")
+    deployment = db.get(MLModelDeployment, (tenant_id, TASK_TYPE))
+    if deployment is None:
+        raise ModelUnavailable("No active purchase risk model is deployed")
+    model = db.scalar(
+        select(MLModel).where(
+            MLModel.tenant_id == tenant_id,
+            MLModel.id == deployment.model_id,
+            MLModel.task_type == TASK_TYPE,
+            MLModel.status == "active",
+        )
+    )
+    if model is None:
+        raise ModelUnavailable("The deployed purchase risk model is unavailable")
+    expected_artifact_key = f"{tenant_id}/{model.id.hex}.joblib"
+    if model.artifact_key != expected_artifact_key:
+        raise ModelConfigurationError("Model artifact reference is invalid")
+    artifact = _artifact_path(tenant_id, model.id)
+    if not artifact.is_file():
+        raise ModelArtifactUnavailable("The model artifact is missing")
+    try:
+        pipeline = joblib.load(artifact)
+    except (EOFError, ImportError, OSError, ValueError) as error:
+        raise ModelArtifactUnavailable(
+            "The model artifact could not be loaded"
+        ) from error
+    features = purchase_features(request.payload)
+    probabilities = pipeline.predict_proba([features])[0]
+    class_index = int(probabilities.argmax())
+    prediction = MLPrediction(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        model_id=model.id,
+        prediction=str(pipeline.classes_[class_index]),
+        confidence=float(probabilities[class_index]),
+        features_summary=features,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(prediction)
+    db.commit()
+    db.refresh(prediction)
+    return request, prediction, model

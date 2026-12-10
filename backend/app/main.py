@@ -6,6 +6,10 @@ from backend.app.identity.router import router as identity_router
 from backend.app.api.routes.tenant_records import router as tenant_records_router
 from backend.app.api.routes.imports import router as imports_router
 from backend.app.api.routes.integrations import router as integrations_router
+from backend.app.api.routes.knowledge import router as knowledge_router
+from backend.app.api.routes.ml import router as ml_router
+from backend.app.api.routes.analysis import router as analysis_router
+from backend.app.api.routes.requests import router as requests_router
 
 
 settings = get_settings()
@@ -21,3 +25,7 @@ app.include_router(identity_router)
 app.include_router(tenant_records_router)
 app.include_router(imports_router)
 app.include_router(integrations_router)
+app.include_router(knowledge_router)
+app.include_router(ml_router)
+app.include_router(analysis_router)
+app.include_router(requests_router)

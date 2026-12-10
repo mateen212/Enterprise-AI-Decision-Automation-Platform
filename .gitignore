@@ -3,6 +3,8 @@
 .env
 .env.*
 !.env.example
+models/artifacts/*
+!models/artifacts/.gitkeep
 
 # Python
 .venv/

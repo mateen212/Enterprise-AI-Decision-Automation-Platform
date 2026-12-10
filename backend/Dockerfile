@@ -8,6 +8,7 @@ ENV PYTHONUNBUFFERED=1
 
 COPY backend/requirements.txt ./requirements.txt
 
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu"
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/

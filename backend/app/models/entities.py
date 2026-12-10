@@ -14,10 +14,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+from pgvector.sqlalchemy import Vector
 
 from backend.app.db.base import Base
 
@@ -563,6 +565,14 @@ class KnowledgeDocument(Base):
         String(500),
     )
 
+    embedding_model: Mapped[str | None] = mapped_column(
+        String(200),
+    )
+
+    failure_reason: Mapped[str | None] = mapped_column(
+        Text,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -591,6 +601,13 @@ class KnowledgeChunk(Base):
             "document_id",
             "chunk_index",
             name="uq_knowledge_chunks_position",
+        ),
+        Index(
+            "ix_knowledge_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_where=text("embedding IS NOT NULL"),
         ),
     )
 
@@ -622,6 +639,14 @@ class KnowledgeChunk(Base):
 
     content_hash: Mapped[str | None] = mapped_column(
         String(128),
+    )
+
+    content: Mapped[str | None] = mapped_column(
+        Text,
+    )
+
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(384),
     )
 
 
@@ -684,6 +709,27 @@ class MLModel(Base):
         default=dict,
     )
 
+    artifact_key: Mapped[str | None] = mapped_column(
+        String(500),
+    )
+
+    training_data_hash: Mapped[str | None] = mapped_column(
+        String(64),
+    )
+
+    metrics_json: Mapped[dict | None] = mapped_column(
+        JSON_TYPE,
+    )
+
+    trained_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+    )
+
 
 # --------------------------------------------------
 # 12. ML PREDICTIONS
@@ -744,6 +790,111 @@ class MLPrediction(Base):
         JSON_TYPE,
         nullable=False,
         default=dict,
+    )
+
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+    )
+
+
+class LLMAnalysis(Base):
+    __tablename__ = "llm_analyses"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "id",
+            name="uq_llm_analyses_tenant_id",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            [
+                "business_requests.tenant_id",
+                "business_requests.id",
+            ],
+            ondelete="CASCADE",
+        ),
+        Index(
+            "ix_llm_analyses_tenant_request_created",
+            "tenant_id",
+            "request_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+    )
+
+    provider_name: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False,
+    )
+
+    model_name: Mapped[str] = mapped_column(
+        String(150),
+        nullable=False,
+    )
+
+    prompt_version: Mapped[str] = mapped_column(
+        String(40),
+        nullable=False,
+    )
+
+    result_json: Mapped[dict] = mapped_column(
+        JSON_TYPE,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+    )
+
+
+class MLModelDeployment(Base):
+    __tablename__ = "ml_model_deployments"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "model_id"],
+            ["ml_models.tenant_id", "ml_models.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id"],
+            ["tenants.id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+    )
+
+    task_type: Mapped[str] = mapped_column(
+        String(80),
+        primary_key=True,
+    )
+
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
     )
 
 
