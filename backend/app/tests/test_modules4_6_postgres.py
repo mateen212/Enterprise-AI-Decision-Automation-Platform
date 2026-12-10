@@ -360,6 +360,9 @@ def test_postgres_model_prediction_and_analysis_are_tenant_scoped(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_b
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=user_b, tenant_id=tenant_b
+    )
     try:
         with TestClient(app) as client:
             assert client.get(
@@ -370,7 +373,7 @@ def test_postgres_model_prediction_and_analysis_are_tenant_scoped(
             ).status_code == 404
             assert client.get(
                 "/api/v1/ml/purchase-risk/models"
-            ).json() == []
+            ).status_code == 403
             assert client.post(
                 f"/api/v1/ml/purchase-risk/requests/{request_a_id}/predict"
             ).status_code == 404

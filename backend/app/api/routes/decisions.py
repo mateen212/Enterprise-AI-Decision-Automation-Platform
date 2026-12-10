@@ -184,9 +184,13 @@ def deactivate_policy(
 
 @router.get("/policies/purchase")
 def list_policies(
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    if not roles.intersection({"admin", "decision_evaluator"}):
+        raise HTTPException(status_code=403, detail="Decision policy access is restricted")
     return [
         _policy_response(policy)
         for policy in list_purchase_policies(db, tenant_id)
@@ -221,10 +225,11 @@ def evaluate_purchase(
 @router.get("/decisions/{decision_id}")
 def retrieve_decision(
     decision_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
-    decision = get_decision(db, tenant_id, decision_id)
+    decision = get_decision(db, tenant_id, decision_id, current_user.id)
     if decision is None:
         raise HTTPException(status_code=404, detail="Decision not found")
     return _decision_response(decision)
@@ -233,6 +238,7 @@ def retrieve_decision(
 @router.get("/approvals")
 def get_approvals(
     status_value: str | None = None,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -246,9 +252,22 @@ def get_approvals(
         "rejected",
     }:
         raise HTTPException(status_code=422, detail="Invalid approval status")
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    tenant_wide = bool(roles.intersection({"admin", "decision_evaluator"}))
+    tasks = list_approval_tasks(
+        db, tenant_id, status_value, actor_user_id=current_user.id
+    )
     return [
         _approval_response(task)
-        for task in list_approval_tasks(db, tenant_id, status_value)
+        if tenant_wide or task.assigned_to == current_user.id
+        else {
+            "id": task.id,
+            "request_id": task.request_id,
+            "status": task.status,
+            "due_date": task.due_date,
+            "resolved_at": task.resolved_at,
+        }
+        for task in tasks
     ]
 
 

@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.db.base import Base
 from backend.app.db.session import get_db
-from backend.app.identity.dependencies import get_current_tenant_id
+from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
 from backend.app.knowledge import service as knowledge_service
 from backend.app.knowledge.service import (
     DocumentProcessingError,
@@ -714,6 +714,9 @@ def test_provider_configuration_failure_returns_unavailable_without_analysis(
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=user_id, tenant_id=tenant_id
+    )
     monkeypatch.setattr(
         "backend.app.api.routes.analysis.create_provider",
         invalid_provider,

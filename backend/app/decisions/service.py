@@ -1316,7 +1316,7 @@ def evaluate_purchase_decision(
     actor_user_id: UUID,
     workflow_run_id: UUID | None = None,
 ) -> Decision:
-    """Evaluate for the request owner or a tenant decision authority."""
+    """Evaluate a purchase request for an authorized, independent evaluator."""
     tenant = db.scalar(
         select(Tenant).where(
             Tenant.id == tenant_id,
@@ -1341,11 +1341,11 @@ def evaluate_purchase_decision(
     if request is None:
         raise DecisionNotFound("Business request not found")
     roles = set(get_user_roles(db, actor_user_id, tenant_id))
-    if request.submitted_by != actor_user_id and not roles.intersection(
-        {"admin", "decision_evaluator"}
-    ):
+    if request.submitted_by == actor_user_id:
+        raise DecisionForbidden("Request owners cannot evaluate their own request")
+    if not roles.intersection({"admin", "decision_evaluator"}):
         raise DecisionForbidden(
-            "Only the request owner or an authorized decision evaluator may evaluate it"
+            "Only an authorized decision evaluator may evaluate a purchase request"
         )
     return _evaluate_purchase_decision(
         db,
@@ -1370,8 +1370,20 @@ def evaluate_workflow_decision(
             WorkflowRun.request_id == request_id,
         )
     )
-    if run is None or run.created_by is None:
+    if (
+        run is None
+        or run.created_by is None
+        or run.status != "ready_for_decision"
+    ):
         raise DecisionForbidden("Workflow invocation is not authorized")
+    request = db.scalar(
+        select(BusinessRequest).where(
+            BusinessRequest.tenant_id == tenant_id,
+            BusinessRequest.id == request_id,
+        )
+    )
+    if request is None or request.submitted_by == run.created_by:
+        raise DecisionForbidden("Workflow creator cannot evaluate their own request")
     return evaluate_purchase_decision(
         db,
         tenant_id,
@@ -1401,23 +1413,59 @@ def get_decision(
     db: Session,
     tenant_id: UUID,
     decision_id: UUID,
+    actor_user_id: UUID,
 ) -> Decision | None:
-    return db.scalar(
-        select(Decision).where(
+    roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    statement = select(Decision).join(
+        BusinessRequest,
+        (BusinessRequest.tenant_id == Decision.tenant_id)
+        & (BusinessRequest.id == Decision.request_id),
+    ).where(
             Decision.tenant_id == tenant_id,
             Decision.id == decision_id,
         )
+    if roles.intersection({"admin", "decision_evaluator"}):
+        return db.scalar(statement)
+    owned_or_assigned = db.scalar(
+        statement.where(
+            (BusinessRequest.submitted_by == actor_user_id)
+            | select(ApprovalTask.id)
+            .where(
+                ApprovalTask.tenant_id == tenant_id,
+                ApprovalTask.decision_id == Decision.id,
+                ApprovalTask.assigned_to == actor_user_id,
+            )
+            .exists()
+        )
     )
+    return owned_or_assigned
 
 
 def list_approval_tasks(
     db: Session,
     tenant_id: UUID,
     status_value: str | None = None,
+    actor_user_id: UUID | None = None,
 ) -> list[ApprovalTask]:
+    roles = (
+        set(get_user_roles(db, actor_user_id, tenant_id))
+        if actor_user_id is not None
+        else set()
+    )
     statement = select(ApprovalTask).where(
         ApprovalTask.tenant_id == tenant_id
     )
+    if not roles.intersection({"admin", "decision_evaluator"}):
+        if actor_user_id is None:
+            return []
+        statement = statement.join(
+            BusinessRequest,
+            (BusinessRequest.tenant_id == ApprovalTask.tenant_id)
+            & (BusinessRequest.id == ApprovalTask.request_id),
+        ).where(
+            (ApprovalTask.assigned_to == actor_user_id)
+            | (BusinessRequest.submitted_by == actor_user_id)
+        )
     if status_value is not None:
         statement = statement.where(ApprovalTask.status == status_value)
     return list(

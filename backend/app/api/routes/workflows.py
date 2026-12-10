@@ -8,6 +8,7 @@ from backend.app.identity.dependencies import (
     get_current_tenant_id,
     get_current_user,
 )
+from backend.app.identity.authorization import get_accessible_request
 from backend.app.identity.service import get_user_roles
 from backend.app.models import AgentTask, User, WorkflowEvent, WorkflowRun
 from backend.app.workflows.service import (
@@ -132,22 +133,34 @@ def start_workflow(
 @router.get("")
 def get_workflows(
     limit: int = 50,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
     if not 1 <= limit <= 100:
         raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
-    return [_workflow_response(run) for run in list_workflows(db, tenant_id, limit)]
+    rows = list_workflows(db, tenant_id, limit)
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    if roles.intersection({"admin", "approver", "decision_evaluator"}):
+        return [_workflow_response(run) for run in rows]
+    return [
+        _workflow_response(run)
+        for run in rows
+        if get_accessible_request(db, tenant_id, run.request_id, current_user)
+    ]
 
 
 @router.get("/{workflow_id}")
 def get_workflow_status(
     workflow_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
     run = get_workflow(db, tenant_id, workflow_id)
     if run is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    if get_accessible_request(db, tenant_id, run.request_id, current_user) is None:
         raise HTTPException(status_code=404, detail="Workflow run not found")
     return _workflow_response(run)
 
@@ -155,9 +168,15 @@ def get_workflow_status(
 @router.get("/{workflow_id}/events")
 def get_workflow_events(
     workflow_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
+    run = get_workflow(db, tenant_id, workflow_id)
+    if run is None or get_accessible_request(
+        db, tenant_id, run.request_id, current_user
+    ) is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
     try:
         events = list_workflow_events(db, tenant_id, workflow_id)
     except WorkflowNotFound as error:
@@ -168,9 +187,15 @@ def get_workflow_events(
 @router.get("/{workflow_id}/tasks")
 def get_workflow_tasks(
     workflow_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
+    run = get_workflow(db, tenant_id, workflow_id)
+    if run is None or get_accessible_request(
+        db, tenant_id, run.request_id, current_user
+    ) is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
     try:
         tasks = list_workflow_tasks(db, tenant_id, workflow_id)
     except WorkflowNotFound as error:

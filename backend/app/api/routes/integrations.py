@@ -140,6 +140,7 @@ def create_integration(
 
 @router.get("/integrations")
 def list_integrations(
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -154,6 +155,7 @@ def list_integrations(
 @router.get("/integrations/{integration_id}")
 def get_integration(
     integration_id: UUID,
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):

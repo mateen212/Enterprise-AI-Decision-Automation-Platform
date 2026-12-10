@@ -199,6 +199,7 @@ async def create_import(
 
 @router.get("/imports")
 def list_imports(
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -214,6 +215,7 @@ def list_imports(
 @router.get("/imports/{import_id}")
 def get_import(
     import_id: UUID,
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -231,6 +233,7 @@ def get_import(
 @router.get("/imports/{import_id}/errors")
 def get_import_errors(
     import_id: UUID,
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):

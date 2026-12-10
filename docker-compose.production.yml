@@ -1,0 +1,52 @@
+services:
+  api:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.production
+    image: enterprise-ai-platform:production
+    init: true
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the managed PostgreSQL service}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a generated 64-character hexadecimal signing key}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      ALLOW_TENANT_REGISTRATION: "false"
+      APPROVED_DATABASE_HOSTS: ${APPROVED_DATABASE_HOSTS:-}
+      ALLOW_PRIVATE_DATABASE_HOSTS: ${ALLOW_PRIVATE_DATABASE_HOSTS:-}
+      ETL_SOURCE_SECRET_PREFIX: ${ETL_SOURCE_SECRET_PREFIX:-ETL_SOURCE_SECRET_}
+      ETL_SOURCE_SECRET_BINDINGS: ${ETL_SOURCE_SECRET_BINDINGS:-}
+      ETL_SOURCE_SSLMODE: ${ETL_SOURCE_SSLMODE:-verify-full}
+      ETL_SOURCE_SSLROOTCERT: ${ETL_SOURCE_SSLROOTCERT:-}
+      KNOWLEDGE_STORAGE_ROOT: /app/data/knowledge
+      KNOWLEDGE_MAX_UPLOAD_BYTES: ${KNOWLEDGE_MAX_UPLOAD_BYTES:-10485760}
+      EMBEDDING_CACHE_DIR: /app/models/artifacts/huggingface
+      MODEL_ARTIFACT_ROOT: /app/models/artifacts/classifiers
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-30}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - knowledge_data:/app/data/knowledge
+      - model_artifacts:/app/models/artifacts/classifiers
+      - embedding_cache:/app/models/artifacts/huggingface
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  knowledge_data:
+  model_artifacts:
+  embedding_cache:

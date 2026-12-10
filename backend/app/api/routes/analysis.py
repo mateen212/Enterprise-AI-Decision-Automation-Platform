@@ -5,7 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
-from backend.app.identity.dependencies import get_current_tenant_id
+from backend.app.identity.authorization import get_accessible_request
+from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
 from backend.app.llm.service import (
     AnalysisUnavailable,
     analyze_purchase_request,
@@ -17,7 +18,7 @@ from backend.app.ml.service import (
     ModelConfigurationError,
     ModelUnavailable,
 )
-from backend.app.models import LLMAnalysis
+from backend.app.models import LLMAnalysis, User
 
 
 router = APIRouter(prefix="/api/v1/analysis", tags=["LLM Analysis"])
@@ -39,9 +40,12 @@ def _analysis_response(record: LLMAnalysis) -> dict:
 @router.post("/purchase/{request_id}")
 def analyze_purchase(
     request_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
+    if get_accessible_request(db, tenant_id, request_id, current_user) is None:
+        raise HTTPException(status_code=404, detail="Business request not found")
     try:
         record = analyze_purchase_request(
             db,
@@ -68,6 +72,7 @@ def analyze_purchase(
 @router.get("/{analysis_id}")
 def get_analysis(
     analysis_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -78,5 +83,7 @@ def get_analysis(
         )
     )
     if record is None:
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    if get_accessible_request(db, tenant_id, record.request_id, current_user) is None:
         raise HTTPException(status_code=404, detail="Analysis not found")
     return _analysis_response(record)

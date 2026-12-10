@@ -1,0 +1,32 @@
+FROM python:3.13-bookworm@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
+    HF_HOME=/app/models/artifacts/huggingface \
+    TRANSFORMERS_CACHE=/app/models/artifacts/huggingface
+
+WORKDIR /app
+
+COPY backend/requirements-production.lock ./requirements.lock
+
+RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu" \
+    && python -m pip install --no-cache-dir --no-compile -r requirements.lock \
+    && python -m pip check \
+    && groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /home/app --create-home app \
+    && mkdir -p /app/data/knowledge /app/models/artifacts/classifiers /app/models/artifacts/huggingface \
+    && chown -R app:app /app/data /app/models/artifacts /home/app
+
+COPY --chown=app:app backend/ ./backend/
+COPY --chown=app:app frontend/ ./frontend/
+COPY --chown=app:app alembic.ini ./alembic.ini
+
+USER 10001:10001
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=40s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+
+ENTRYPOINT ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000"]

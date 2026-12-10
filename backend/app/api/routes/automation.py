@@ -14,7 +14,11 @@ from backend.app.automation.mock_purchase_order import (
     reconcile_mock_purchase_order,
 )
 from backend.app.db.session import get_db
-from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
+from backend.app.identity.dependencies import (
+    get_current_tenant_id,
+    get_current_user,
+    require_roles,
+)
 from backend.app.identity.service import get_user_roles
 from backend.app.models import AutomationAction, User
 
@@ -79,6 +83,7 @@ def execute_purchase_order(
 
 @router.get("")
 def get_actions(
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -88,6 +93,7 @@ def get_actions(
 @router.get("/{action_id}")
 def get_action(
     action_id: UUID,
+    _: User = Depends(require_roles("admin")),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):

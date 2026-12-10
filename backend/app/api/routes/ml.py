@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
+from backend.app.identity.authorization import get_accessible_request
 from backend.app.identity.dependencies import get_current_tenant_id, get_current_user, require_roles
 from backend.app.ml.schemas import ModelTrainingRequest
 from backend.app.ml.service import (
@@ -340,9 +341,14 @@ def resolve_promotion_review(
 
 @router.get("/purchase-risk/models")
 def list_models(
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
+    _require_any_role(
+        db, current_user, tenant_id,
+        {"admin", "decision_evaluator", "model_reviewer", "model_approver"},
+    )
     models = db.scalars(
         select(MLModel)
         .where(
@@ -364,9 +370,12 @@ def list_models(
 @router.post("/purchase-risk/requests/{request_id}/predict")
 def predict_request(
     request_id: UUID,
+    current_user: User = Depends(get_current_user),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
+    if get_accessible_request(db, tenant_id, request_id, current_user) is None:
+        raise HTTPException(status_code=404, detail="Business request not found")
     try:
         request, prediction, model = predict_purchase_request(
             db,

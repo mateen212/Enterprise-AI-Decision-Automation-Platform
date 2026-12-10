@@ -102,6 +102,12 @@ def create_decision_context(db, amount=1000, policy=True):
         ]
     )
     db.flush()
+    evaluator_role = db.scalar(select(Role).where(Role.name == "decision_evaluator"))
+    if evaluator_role is None:
+        evaluator_role = Role(name="decision_evaluator")
+        db.add(evaluator_role)
+        db.flush()
+    db.add(UserRole(tenant_id=tenant_id, user_id=approver_id, role_id=evaluator_role.id))
     request = BusinessRequest(
         tenant_id=tenant_id,
         submitted_by=submitter_id,
@@ -171,7 +177,7 @@ def add_verified_prediction(db, tenant_id, request, run):
 
 
 def test_no_policy_fails_closed_with_approval(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         policy=False,
     )
@@ -179,7 +185,7 @@ def test_no_policy_fails_closed_with_approval(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
@@ -195,7 +201,7 @@ def test_no_policy_fails_closed_with_approval(decision_db):
 
 
 def test_policy_auto_approval_is_tenant_configured_and_idempotent(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=400,
     )
@@ -280,7 +286,7 @@ def test_policy_auto_approval_is_tenant_configured_and_idempotent(decision_db):
         )
     )
     decision_db.commit()
-    current_user = decision_db.get(User, submitter_id)
+    current_user = decision_db.get(User, approver_id)
 
     def override_db():
         yield decision_db
@@ -298,7 +304,7 @@ def test_policy_auto_approval_is_tenant_configured_and_idempotent(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert first.id == second.id
@@ -313,7 +319,7 @@ def test_policy_auto_approval_is_tenant_configured_and_idempotent(decision_db):
 
 
 def test_elevated_prediction_routes_to_human_review(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=1000,
     )
@@ -406,14 +412,14 @@ def test_elevated_prediction_routes_to_human_review(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "requires_human_review"
 
 
 def test_policy_conflict_rejection_is_not_overridden_by_human(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=1000,
     )
@@ -506,7 +512,7 @@ def test_policy_conflict_rejection_is_not_overridden_by_human(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "rejected"
@@ -514,27 +520,34 @@ def test_policy_conflict_rejection_is_not_overridden_by_human(decision_db):
 
 
 def test_cross_tenant_decision_lookup_is_denied(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
     )
     decision = evaluate_purchase_decision(
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     other_tenant = uuid4()
     from backend.app.decisions.service import get_decision
 
-    assert get_decision(decision_db, other_tenant, decision.id) is None
+    assert get_decision(decision_db, other_tenant, decision.id, approver_id) is None
 
 
-def test_decision_evaluation_requires_owner_or_authorized_role(decision_db):
+def test_decision_evaluation_requires_independent_authorized_role(decision_db):
     tenant_id, submitter_id, ordinary_user_id, request, run = create_decision_context(
         decision_db,
     )
-    with pytest.raises(DecisionForbidden, match="request owner"):
+    decision_db.execute(
+        delete(UserRole).where(
+            UserRole.tenant_id == tenant_id,
+            UserRole.user_id == ordinary_user_id,
+        )
+    )
+    decision_db.commit()
+    with pytest.raises(DecisionForbidden, match="authorized decision evaluator"):
         evaluate_purchase_decision(
             decision_db,
             tenant_id,
@@ -542,9 +555,9 @@ def test_decision_evaluation_requires_owner_or_authorized_role(decision_db):
             actor_user_id=ordinary_user_id,
             workflow_run_id=run.id,
         )
-    evaluator_role = Role(name="decision_evaluator")
-    decision_db.add(evaluator_role)
-    decision_db.flush()
+    evaluator_role = decision_db.scalar(
+        select(Role).where(Role.name == "decision_evaluator")
+    )
     decision_db.add(UserRole(
         tenant_id=tenant_id, user_id=ordinary_user_id, role_id=evaluator_role.id
     ))
@@ -560,10 +573,12 @@ def test_decision_evaluation_requires_owner_or_authorized_role(decision_db):
 
 
 def test_workflow_entrypoint_derives_actor_from_persisted_run(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(decision_db)
-    decision = evaluate_workflow_decision(
-        decision_db, tenant_id, request.id, run.id
-    )
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(decision_db)
+    with pytest.raises(DecisionForbidden, match="Workflow creator"):
+        evaluate_workflow_decision(decision_db, tenant_id, request.id, run.id)
+    run.created_by = approver_id
+    decision_db.commit()
+    decision = evaluate_workflow_decision(decision_db, tenant_id, request.id, run.id)
     assert decision.tenant_id == tenant_id
     assert decision_db.scalar(
         select(Decision).where(Decision.id == decision.id)
@@ -571,7 +586,7 @@ def test_workflow_entrypoint_derives_actor_from_persisted_run(decision_db):
 
 
 def test_cross_tenant_and_inactive_decision_actors_are_rejected(decision_db):
-    tenant_id, _, _, request, run = create_decision_context(decision_db)
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(decision_db)
     other_tenant_id = uuid4()
     foreign_actor_id = uuid4()
     decision_db.add(Tenant(id=other_tenant_id, name="Other", status="active"))
@@ -588,36 +603,260 @@ def test_cross_tenant_and_inactive_decision_actors_are_rejected(decision_db):
             decision_db, tenant_id, request.id, actor_user_id=foreign_actor_id,
             workflow_run_id=run.id,
         )
-    submitter = decision_db.get(User, run.created_by)
-    submitter.status = "inactive"
+    evaluator = decision_db.get(User, approver_id)
+    evaluator.status = "inactive"
     decision_db.commit()
     with pytest.raises(DecisionForbidden, match="inactive"):
         evaluate_purchase_decision(
-            decision_db, tenant_id, request.id, actor_user_id=submitter.id,
+            decision_db, tenant_id, request.id, actor_user_id=evaluator.id,
             workflow_run_id=run.id,
         )
-    submitter.status = "active"
+    evaluator.status = "active"
     decision_db.get(Tenant, tenant_id).status = "inactive"
     decision_db.commit()
     with pytest.raises(DecisionForbidden, match="inactive"):
         evaluate_purchase_decision(
-            decision_db, tenant_id, request.id, actor_user_id=submitter.id,
+            decision_db, tenant_id, request.id, actor_user_id=evaluator.id,
             workflow_run_id=run.id,
         )
 
 
 def test_public_decision_api_rejects_forged_internal_identity(decision_db):
-    tenant_id, _, ordinary_user_id, request, run = create_decision_context(decision_db)
-    ordinary_user = decision_db.get(User, ordinary_user_id)
-    app.dependency_overrides[get_current_user] = lambda: ordinary_user
-    app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
-    client = TestClient(app)
+    tenant_id, submitter_id, _, request, run = create_decision_context(decision_db)
+    request_owner = decision_db.get(User, submitter_id)
+    client = _client_as(decision_db, tenant_id, request_owner)
     response = client.post(
         f"/api/v1/decisions/purchase/{request.id}",
         params={"workflow_id": str(run.id), "internal_service": "true",
                 "actor_user_id": str(run.created_by)},
     )
     assert response.status_code == 403
+
+
+def _decision_with_approval(db, tenant_id, request, approver_id):
+    payload_hash = canonical_decision_payload(request.payload)
+    decision = Decision(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        outcome="requires_human_review",
+        rule_version="v1",
+        explanation="Human review required",
+        payload_hash=payload_hash,
+        policy_snapshot={"version": "v1"},
+        evidence_snapshot={},
+        authorization_status="authoritative",
+    )
+    db.add(decision)
+    db.flush()
+    approval = ApprovalTask(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        decision_id=decision.id,
+        assigned_to=approver_id,
+        status="assigned",
+        payload_hash=payload_hash,
+    )
+    db.add(approval)
+    db.commit()
+    return decision, approval
+
+
+def _client_as(db, tenant_id, user):
+    def override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    return TestClient(app)
+
+
+def test_decision_read_is_limited_to_owner_assignee_and_authorized_roles(decision_db):
+    tenant_id, owner_id, approver_id, request, _ = create_decision_context(decision_db)
+    decision, _ = _decision_with_approval(decision_db, tenant_id, request, approver_id)
+    evaluator_role = decision_db.scalar(
+        select(Role).where(Role.name == "decision_evaluator")
+    )
+    decision_db.execute(delete(UserRole).where(
+        UserRole.tenant_id == tenant_id,
+        UserRole.user_id == approver_id,
+        UserRole.role_id == evaluator_role.id,
+    ))
+    outsider_id = uuid4()
+    outsider = User(
+        id=outsider_id,
+        tenant_id=tenant_id,
+        email=f"{outsider_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    )
+    decision_db.add(outsider)
+    decision_db.commit()
+
+    own = _client_as(decision_db, tenant_id, decision_db.get(User, owner_id))
+    assert own.get(f"/api/v1/decisions/{decision.id}").status_code == 200
+
+    unassigned = _client_as(decision_db, tenant_id, outsider)
+    assert unassigned.get(f"/api/v1/decisions/{decision.id}").status_code == 404
+
+    assigned = _client_as(decision_db, tenant_id, decision_db.get(User, approver_id))
+    assert assigned.get(f"/api/v1/decisions/{decision.id}").status_code == 200
+
+
+def test_approval_reads_are_scoped_and_owner_fields_are_limited(decision_db):
+    tenant_id, owner_id, approver_id, request, _ = create_decision_context(decision_db)
+    _, approval = _decision_with_approval(decision_db, tenant_id, request, approver_id)
+    evaluator_role = decision_db.scalar(
+        select(Role).where(Role.name == "decision_evaluator")
+    )
+    decision_db.execute(delete(UserRole).where(
+        UserRole.tenant_id == tenant_id,
+        UserRole.user_id == approver_id,
+        UserRole.role_id == evaluator_role.id,
+    ))
+    approver_role = decision_db.scalar(select(Role).where(Role.name == "approver"))
+    if approver_role is None:
+        approver_role = Role(name="approver")
+        decision_db.add(approver_role)
+        decision_db.flush()
+    decision_db.add(UserRole(
+        tenant_id=tenant_id, user_id=approver_id, role_id=approver_role.id
+    ))
+    outsider_id = uuid4()
+    outsider = User(
+        id=outsider_id,
+        tenant_id=tenant_id,
+        email=f"{outsider_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    )
+    decision_db.add(outsider)
+    decision_db.commit()
+
+    owner_client = _client_as(decision_db, tenant_id, decision_db.get(User, owner_id))
+    owner_rows = owner_client.get("/api/v1/approvals").json()
+    assert len(owner_rows) == 1
+    assert owner_rows[0]["id"] == str(approval.id)
+    assert "comments" not in owner_rows[0]
+    assert "assigned_to" not in owner_rows[0]
+
+    outsider_client = _client_as(decision_db, tenant_id, outsider)
+    assert outsider_client.get("/api/v1/approvals").json() == []
+
+    assigned_client = _client_as(decision_db, tenant_id, decision_db.get(User, approver_id))
+    assigned_rows = assigned_client.get("/api/v1/approvals").json()
+    assert [row["id"] for row in assigned_rows] == [str(approval.id)]
+    assert "assigned_to" in assigned_rows[0]
+
+
+def test_tenant_admin_can_read_tenant_approval_records(decision_db):
+    tenant_id, owner_id, approver_id, request, _ = create_decision_context(decision_db)
+    _, approval = _decision_with_approval(decision_db, tenant_id, request, approver_id)
+    admin_id = uuid4()
+    admin = User(
+        id=admin_id,
+        tenant_id=tenant_id,
+        email=f"{admin_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    )
+    role = decision_db.scalar(select(Role).where(Role.name == "admin"))
+    if role is None:
+        role = Role(name="admin")
+        decision_db.add(role)
+        decision_db.flush()
+    decision_db.add(admin)
+    decision_db.flush()
+    decision_db.add(UserRole(tenant_id=tenant_id, user_id=admin_id, role_id=role.id))
+    decision_db.commit()
+
+    response = _client_as(decision_db, tenant_id, admin).get("/api/v1/approvals")
+    assert response.status_code == 200
+    assert response.json()[0]["id"] == str(approval.id)
+    assert "comments" in response.json()[0]
+
+
+def test_request_owner_cannot_trigger_auto_approval_or_mutate_decision_state(decision_db):
+    tenant_id, owner_id, _, request, run = create_decision_context(decision_db)
+    evaluator_role = decision_db.scalar(
+        select(Role).where(Role.name == "decision_evaluator")
+    )
+    decision_db.add(UserRole(
+        tenant_id=tenant_id, user_id=owner_id, role_id=evaluator_role.id
+    ))
+    decision_db.commit()
+    owner = decision_db.get(User, owner_id)
+    response = _client_as(decision_db, tenant_id, owner).post(
+        f"/api/v1/decisions/purchase/{request.id}",
+        params={"workflow_id": str(run.id)},
+    )
+    assert response.status_code == 403
+    assert decision_db.scalar(
+        select(func.count()).select_from(Decision).where(
+            Decision.tenant_id == tenant_id,
+            Decision.request_id == request.id,
+        )
+    ) == 0
+    assert decision_db.scalar(
+        select(func.count()).select_from(ApprovalTask).where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.request_id == request.id,
+        )
+    ) == 0
+
+
+def test_cross_tenant_decision_and_approval_reads_are_hidden(decision_db):
+    tenant_a, owner_id, approver_id, request, _ = create_decision_context(decision_db)
+    decision, _ = _decision_with_approval(decision_db, tenant_a, request, approver_id)
+    tenant_b = uuid4()
+    foreign_id = uuid4()
+    foreign_user = User(
+        id=foreign_id,
+        tenant_id=tenant_b,
+        email=f"{foreign_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    )
+    decision_db.add(Tenant(id=tenant_b, name="Other tenant", status="active"))
+    decision_db.add(foreign_user)
+    decision_db.commit()
+
+    client = _client_as(decision_db, tenant_b, foreign_user)
+    assert client.get(f"/api/v1/decisions/{decision.id}").status_code == 404
+    assert client.get("/api/v1/approvals").json() == []
+
+
+def test_ordinary_user_cannot_read_purchase_policy(decision_db):
+    tenant_id, owner_id, _, _, _ = create_decision_context(decision_db)
+    owner = decision_db.get(User, owner_id)
+    response = _client_as(decision_db, tenant_id, owner).get(
+        "/api/v1/policies/purchase"
+    )
+    assert response.status_code == 403
+
+
+def test_request_and_workflow_reads_do_not_cross_owners_in_same_tenant(decision_db):
+    tenant_id, owner_id, _, request, run = create_decision_context(decision_db)
+    outsider_id = uuid4()
+    outsider = User(
+        id=outsider_id,
+        tenant_id=tenant_id,
+        email=f"{outsider_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    )
+    decision_db.add(outsider)
+    decision_db.commit()
+
+    owner_client = _client_as(decision_db, tenant_id, decision_db.get(User, owner_id))
+    assert owner_client.get(f"/api/v1/requests/{request.id}").status_code == 200
+    assert owner_client.get(f"/api/v1/workflows/{run.id}").status_code == 200
+
+    outsider_client = _client_as(decision_db, tenant_id, outsider)
+    assert outsider_client.get(f"/api/v1/requests/{request.id}").status_code == 404
+    assert outsider_client.get(f"/api/v1/workflows/{run.id}").status_code == 404
+    assert outsider_client.get(f"/api/v1/workflows/{run.id}/events").status_code == 404
+    assert outsider_client.get(f"/api/v1/workflows/{run.id}/tasks").status_code == 404
 
 
 def test_approval_resolution_prevents_self_approval_and_duplicate_resolution(decision_db):
@@ -630,7 +869,7 @@ def test_approval_resolution_prevents_self_approval_and_duplicate_resolution(dec
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     approval = decision_db.scalar(
@@ -753,6 +992,12 @@ def create_postgres_decision_context(session_factory, cleanup_ids, label):
             ]
         )
         db.flush()
+        evaluator_role = db.scalar(select(Role).where(Role.name == "decision_evaluator"))
+        if evaluator_role is None:
+            evaluator_role = Role(name="decision_evaluator")
+            db.add(evaluator_role)
+            db.flush()
+        db.add(UserRole(tenant_id=tenant_id, user_id=approver_id, role_id=evaluator_role.id))
         request = BusinessRequest(
             tenant_id=tenant_id,
             submitted_by=submitter_id,
@@ -805,12 +1050,12 @@ def test_postgres_cross_tenant_decision_isolation(
     postgres_decision_db,
 ):
     session_factory, cleanup_ids = postgres_decision_db
-    tenant_a, user_a, _, request_a, run_a = create_postgres_decision_context(
+    tenant_a, _, evaluator_a, request_a, run_a = create_postgres_decision_context(
         session_factory,
         cleanup_ids,
         "A",
     )
-    tenant_b, _, _, _, _ = create_postgres_decision_context(
+    tenant_b, user_b, _, _, _ = create_postgres_decision_context(
         session_factory,
         cleanup_ids,
         "B",
@@ -820,19 +1065,19 @@ def test_postgres_cross_tenant_decision_isolation(
             db,
             tenant_a,
             request_a,
-            actor_user_id=user_a,
+            actor_user_id=evaluator_a,
             workflow_run_id=run_a,
         )
         from backend.app.decisions.service import get_decision
 
-        assert get_decision(db, tenant_b, decision.id) is None
+        assert get_decision(db, tenant_b, decision.id, user_b) is None
 
 
 def test_postgres_concurrent_decision_creation_is_single(
     postgres_decision_db,
 ):
     session_factory, cleanup_ids = postgres_decision_db
-    tenant_id, submitter_id, _, request_id, run_id = (
+    tenant_id, submitter_id, approver_id, request_id, run_id = (
         create_postgres_decision_context(
             session_factory,
             cleanup_ids,
@@ -846,7 +1091,7 @@ def test_postgres_concurrent_decision_creation_is_single(
                 db,
                 tenant_id,
                 request_id,
-                actor_user_id=submitter_id,
+                actor_user_id=approver_id,
                 workflow_run_id=run_id,
             )
             return str(decision.id)
@@ -867,7 +1112,7 @@ def test_postgres_policy_activation_serializes_with_decision_evaluation(
     postgres_decision_db,
 ):
     session_factory, cleanup_ids = postgres_decision_db
-    tenant_id, submitter_id, _, request_id, run_id = create_postgres_decision_context(
+    tenant_id, submitter_id, approver_id, request_id, run_id = create_postgres_decision_context(
         session_factory, cleanup_ids, "Policy race"
     )
     with session_factory() as db:
@@ -888,7 +1133,7 @@ def test_postgres_policy_activation_serializes_with_decision_evaluation(
         barrier.wait()
         with session_factory() as db:
             return evaluate_purchase_decision(
-                db, tenant_id, request_id, actor_user_id=submitter_id,
+                db, tenant_id, request_id, actor_user_id=approver_id,
                 workflow_run_id=run_id,
             )
 
@@ -952,7 +1197,7 @@ def test_postgres_policy_deactivation_serializes_with_decision_evaluation(
     postgres_decision_db,
 ):
     session_factory, cleanup_ids = postgres_decision_db
-    tenant_id, submitter_id, _, request_id, run_id = create_postgres_decision_context(
+    tenant_id, submitter_id, approver_id, request_id, run_id = create_postgres_decision_context(
         session_factory, cleanup_ids, "Deactivation race"
     )
     with session_factory() as db:
@@ -972,7 +1217,7 @@ def test_postgres_policy_deactivation_serializes_with_decision_evaluation(
         barrier.wait()
         with session_factory() as db:
             return evaluate_purchase_decision(
-                db, tenant_id, request_id, actor_user_id=submitter_id,
+                db, tenant_id, request_id, actor_user_id=approver_id,
                 workflow_run_id=run_id,
             ).id
 
@@ -1019,7 +1264,7 @@ def test_postgres_approval_resolution_races_policy_supersession(postgres_decisio
         ])
         db.commit()
         decision = evaluate_purchase_decision(
-            db, tenant_id, request_id, actor_user_id=submitter_id,
+            db, tenant_id, request_id, actor_user_id=approver_id,
             workflow_run_id=run_id,
         )
         approval_id = db.scalar(select(ApprovalTask.id).where(
@@ -1062,7 +1307,7 @@ def test_postgres_approval_resolution_races_policy_supersession(postgres_decisio
 
 
 def test_missing_prediction_timestamp_is_not_auto_approved(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=400,
     )
@@ -1106,7 +1351,7 @@ def test_missing_prediction_timestamp_is_not_auto_approved(decision_db):
 
 
 def test_inactive_deployment_is_not_auto_approved(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=400,
     )
@@ -1139,7 +1384,7 @@ def test_inactive_deployment_is_not_auto_approved(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
@@ -1156,7 +1401,7 @@ def test_invalid_prediction_confidence_is_not_auto_approved(decision_db):
         None,
     ]
     for invalid_confidence in invalid_values:
-        tenant_id, submitter_id, _, request, run = create_decision_context(
+        tenant_id, submitter_id, approver_id, request, run = create_decision_context(
             decision_db,
             amount=400,
         )
@@ -1196,14 +1441,14 @@ def test_invalid_prediction_confidence_is_not_auto_approved(decision_db):
             decision_db,
             tenant_id,
             request.id,
-            actor_user_id=submitter_id,
+            actor_user_id=approver_id,
             workflow_run_id=run.id,
         )
         assert decision.outcome == "held"
 
 
 def test_unverified_prediction_timestamp_is_not_auto_approved(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=400
     )
     add_verified_prediction(decision_db, tenant_id, request, run)
@@ -1214,14 +1459,14 @@ def test_unverified_prediction_timestamp_is_not_auto_approved(decision_db):
     prediction.created_at_provenance = "unknown"
     decision_db.commit()
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
 
 
 def test_stale_prediction_timestamp_is_not_auto_approved(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=400
     )
     add_verified_prediction(decision_db, tenant_id, request, run)
@@ -1232,14 +1477,14 @@ def test_stale_prediction_timestamp_is_not_auto_approved(decision_db):
     prediction.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
     decision_db.commit()
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
 
 
 def test_future_prediction_timestamp_is_not_auto_approved(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=400
     )
     add_verified_prediction(decision_db, tenant_id, request, run)
@@ -1249,14 +1494,14 @@ def test_future_prediction_timestamp_is_not_auto_approved(decision_db):
     prediction.created_at = datetime.now(timezone.utc) + timedelta(minutes=10)
     decision_db.commit()
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
 
 
 def test_prediction_bound_to_other_payload_is_not_auto_approved(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=400
     )
     add_verified_prediction(decision_db, tenant_id, request, run)
@@ -1266,7 +1511,7 @@ def test_prediction_bound_to_other_payload_is_not_auto_approved(decision_db):
     prediction.payload_hash = "0" * 64
     decision_db.commit()
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
@@ -1279,12 +1524,12 @@ def test_invalid_prediction_age_configuration_fails_closed(decision_db, monkeypa
         "backend.app.decisions.service.get_settings",
         lambda: SimpleNamespace(ml_prediction_max_age_hours=float("nan")),
     )
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=400
     )
     add_verified_prediction(decision_db, tenant_id, request, run)
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
@@ -1292,7 +1537,7 @@ def test_invalid_prediction_age_configuration_fails_closed(decision_db, monkeypa
 
 @pytest.mark.parametrize("mismatch", ["tenant", "request", "workflow"])
 def test_mismatched_prediction_scope_cannot_auto_approve(decision_db, mismatch):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=400
     )
     if mismatch == "tenant":
@@ -1336,7 +1581,7 @@ def test_mismatched_prediction_scope_cannot_auto_approve(decision_db, mismatch):
         decision_db.commit()
         add_verified_prediction(decision_db, tenant_id, request, other_run)
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert decision.outcome == "held"
@@ -1349,7 +1594,7 @@ def test_approval_is_revoked_if_prediction_becomes_stale(decision_db):
     )
     add_verified_prediction(decision_db, tenant_id, request, run)
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     approval = decision_db.scalar(select(ApprovalTask).where(
@@ -1413,7 +1658,7 @@ def test_policy_service_rejects_direct_actor_without_admin(decision_db):
 
 
 def test_policy_activation_supersedes_old_authority(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=400,
     )
@@ -1454,7 +1699,7 @@ def test_policy_activation_supersedes_old_authority(decision_db):
 
 
 def test_policy_supersession_resets_automatic_request_authority(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, policy=False
     )
     admin_role = Role(name="admin")
@@ -1490,7 +1735,7 @@ def test_policy_supersession_resets_automatic_request_authority(decision_db):
 
 
 def test_payload_change_invalidates_existing_decision(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db,
         amount=400,
     )
@@ -1514,7 +1759,7 @@ def test_payload_change_invalidates_existing_decision(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     assert returned.authorization_status == "revoked"
@@ -1609,7 +1854,7 @@ def test_payload_change_before_approval_is_rejected(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     approval = decision_db.scalar(
@@ -1639,7 +1884,7 @@ def test_missing_approval_hash_cannot_resolve(decision_db):
         decision_db, amount=9000
     )
     decision = evaluate_purchase_decision(
-        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        decision_db, tenant_id, request.id, actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     approval = decision_db.scalar(select(ApprovalTask).where(
@@ -1654,7 +1899,7 @@ def test_missing_approval_hash_cannot_resolve(decision_db):
 
 
 def test_database_rejects_authoritative_decision_without_hash(decision_db):
-    tenant_id, submitter_id, _, request, run = create_decision_context(decision_db)
+    tenant_id, submitter_id, approver_id, request, run = create_decision_context(decision_db)
     decision_db.add(Decision(
         tenant_id=tenant_id, request_id=request.id, workflow_run_id=run.id,
         outcome="approved", rule_version="v1", explanation="unbound",
@@ -1674,7 +1919,7 @@ def test_expired_policy_blocks_approval_resolution(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     policy = decision_db.scalar(
@@ -1716,7 +1961,7 @@ def test_expired_and_wrong_role_approval_is_rejected(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     approval = decision_db.scalar(
@@ -1760,7 +2005,7 @@ def test_configured_role_is_enforced_not_hardcoded(decision_db):
         decision_db,
         tenant_id,
         request.id,
-        actor_user_id=submitter_id,
+        actor_user_id=approver_id,
         workflow_run_id=run.id,
     )
     approval = decision_db.scalar(
