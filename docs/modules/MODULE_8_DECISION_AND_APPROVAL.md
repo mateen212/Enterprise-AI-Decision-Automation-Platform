@@ -81,6 +81,44 @@ a request submitter cannot approve their own request.
 The generic request status PATCH endpoint cannot set approved, rejected, or
 completed; these states require the decision/approval engine.
 
+## Evaluation authority and staged API
+
+`POST /api/v1/decisions/purchase/{request_id}` evaluates a workflow that has
+reached `ready_for_decision`. The service accepts either the request owner or a
+user with the tenant `admin` or `decision_evaluator` role. The workflow creator
+is not required to hold an evaluator role when they own the request. As
+implemented, an owner can therefore invoke a policy-based automatic approval;
+the configured `approval_roles` apply to manual approval, not evaluation.
+Whether owner-triggered automatic approval is intended business policy remains
+an owner decision; this document records current behavior, not an endorsement.
+
+The decision endpoint invokes `evaluate_purchase_decision`. The internal
+`evaluate_workflow_decision` helper is not called by Module 7. Evaluation is a
+separate request after the workflow API returns `ready_for_decision`; human
+approval, when required, is another call to
+`POST /api/v1/approvals/{approval_id}/resolve`. Automation is a separate Module
+9 call.
+
+Automatic approval requires the sole active, effective, unexpired tenant policy
+and valid, tenant/request/workflow-bound ML and LLM evidence. Amount must be at
+or below `auto_approve_limit` and not exceed `human_review_above`; high or
+unknown ML risk, elevated risk when configured, unclear alignment, or an LLM
+review flag routes to human review. A policy conflict is rejected when
+`reject_policy_conflicts` is enabled; otherwise conflict alignment routes to
+human review. Missing or invalid evidence is held for review. ML prediction
+timestamps have a configured maximum age and clock-skew check. LLM analysis is
+checked against the request update time and tenant-indexed retrieved citations,
+but has no separate fixed maximum age window.
+
+Approvers must be active tenant users with a currently assigned role in the
+decision's `approval_roles` snapshot; submitters cannot approve their own
+request. Removing an approver's role prevents a pending approval from being
+resolved and prevents a previously approved action from executing. Revoking an
+evaluator role does not retroactively revoke a decision. Policy expiration is
+rechecked when approval is resolved or automation/reconciliation runs; there is
+no expiry scheduler in these modules. Activating a replacement policy
+supersedes the former policy's decisions and cancels its unresolved approvals.
+
 ## Concurrency
 
 Each workflow run can have one tenant-scoped decision and one tenant-scoped

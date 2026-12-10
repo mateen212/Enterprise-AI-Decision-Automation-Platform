@@ -16,13 +16,23 @@ Execution requires:
 Rejected, held, pending, cross-tenant, or missing decisions fail closed and do
 not create an action.
 
+The API is `POST /api/v1/automation/purchase-orders/{request_id}` and requires
+the caller to be an active tenant user with the current tenant `admin` role.
+Request ownership alone does not permit execution. A direct automatic decision
+may proceed without a human task; a `requires_human_review` or `held` decision
+requires a completed approval from an active user who still has a configured
+approval role. The endpoint rechecks request, decision, workflow, payload,
+policy, prediction evidence, and applicable approval before creating an action.
+
 ## Idempotency and reconciliation
 
 The tenant-scoped automation table has both an idempotency-key unique constraint
 and a tenant/request/action-type unique constraint. Replay returns the existing
-action. A failed mock action remains persisted as `failed` and reconciliation
-changes it to `completed` only after authority is revalidated. No live external
-purchase order or payment is created.
+action. A failed mock action remains persisted as `failed` and the separate
+`POST /api/v1/automation/purchase-orders/{request_id}/reconcile` operation may
+change it to `completed` only after authority is revalidated. The current
+implementation does not reconcile actions whose status is `uncertain`; those
+are returned unchanged. No live external purchase order or payment is created.
 
 ## Authorization binding
 
@@ -33,9 +43,9 @@ superseded, stale, rejected, held, pending, or expired authorization fails
 closed.
 
 Idempotency keys are tenant-scoped and durable. Reusing a key with different
-action data, request, decision, or payload conflicts. Reconciliation can only
-process failed or uncertain actions, cannot re-execute completed actions, and
-preserves original failure/reconciliation history.
+action data, request, decision, or payload conflicts. Reconciliation processes
+failed actions, cannot re-execute completed actions, and preserves original
+failure/reconciliation history.
 
 Execution and reconciliation require an approved request status, an
 `approved` or completed decision-ready workflow state, a valid authoritative
@@ -44,6 +54,11 @@ submitted and in-review requests cannot execute.
 
 When human approval is required, the original approval actor must still be an
 active tenant user and retain at least one configured approval role.
+
+The request remains `approved` after automation; execution records an
+`AutomationAction`, a request event, and an audit log. Workflow events, request
+events, decision/approval records, and automation audit records are separate
+history sources; there is no single Module 7–9 combined history endpoint.
 
 ## Payload integrity
 

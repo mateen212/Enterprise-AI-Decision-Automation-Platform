@@ -39,6 +39,25 @@ Workflow lookup, event lookup, task lookup, retry, and cancellation are
 tenant-scoped. Retry and cancellation require ownership or tenant-admin role.
 All evidence lookups and prediction/analysis references remain tenant-scoped.
 
-## APIs
+## API lifecycle
+
+The purchase flow is deliberately staged across API calls; starting the
+workflow does not evaluate a decision or execute automation:
+
+1. `POST /api/v1/requests` creates the tenant-owned purchase request.
+2. `POST /api/v1/workflows/purchase-requests/{request_id}` creates and runs the
+   workflow synchronously through `ready_for_decision` (or a failure/review
+   state). It validates the request, collects tenant context, attempts ML
+   prediction, retrieves tenant-scoped knowledge, attempts LLM analysis, and
+   records the Module 8 handoff.
+3. A separate Module 8 decision call evaluates the ready workflow.
+4. If required, a separate approval call records a human resolution.
+5. A tenant administrator separately calls Module 9 to execute the mock action.
+
+The `decision_handoff` step records a handoff event; it does not call the
+decision service. `evaluate_workflow_decision` is an internal service entry
+point and is not invoked by the workflow runner or its API route. The decision
+API calls `evaluate_purchase_decision` directly. Clients pass the request,
+workflow, decision, and approval identifiers between stages as applicable.
 
 The workflow endpoints are documented in `docs/API_CONTRACTS.md`.
