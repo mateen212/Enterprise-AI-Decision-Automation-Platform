@@ -2,15 +2,15 @@
 
 Adds a nullable prediction payload hash and default-unverified timestamp fields.
 Existing predictions retain their original timestamp values but are labeled
-unverified. Since the migration cannot prove which decisions relied on
-migration-generated timestamps, it revokes all authoritative decisions, cancels
-active approvals and retryable automation, marks completed automation as
-historically invalidated without deleting its result, and returns finalized
-requests to review. The source rehearsal had no Module 7–9 rows, so it observed
-zero data-row changes. PostgreSQL JSONB, gen_random_uuid(), and the existing
-tenant-scoped audit/request-event foreign keys are assumed. Downgrade is
-intentionally blocked; recovery requires a verified backup or a forward
-migration.
+unverified. The migration invalidates authoritative decisions unless their
+evidence snapshot names a prediction that is verified and matches the decision's
+tenant, request, and workflow. Missing or malformed evidence fails closed.
+Invalidated decisions have active approvals cancelled, retryable automation
+cancelled, completed automation marked historically invalidated without result
+deletion, and finalized requests returned to review. PostgreSQL JSONB,
+gen_random_uuid(), and existing tenant-scoped audit/request-event foreign keys
+are assumed. Downgrade is intentionally blocked; recovery requires a verified
+backup or a forward migration.
 
 Revision ID: a73e91c5d042
 Revises: 9c4b2a1f7e60
@@ -68,8 +68,15 @@ def upgrade():
 
     op.execute(sa.text(
         "CREATE TEMP TABLE _untrusted_prediction_authority "
-        "ON COMMIT DROP AS SELECT id, tenant_id, request_id "
-        "FROM decisions WHERE authorization_status = 'authoritative'"
+        "ON COMMIT DROP AS SELECT id, tenant_id, request_id, authorization_status "
+        "AS prior_authorization_status FROM decisions d "
+        "WHERE authorization_status IN ('revoked','superseded') OR "
+        "(authorization_status = 'authoritative' AND NOT EXISTS (SELECT 1 FROM ml_predictions p "
+        "WHERE p.id::text = d.evidence_snapshot #>> '{ml_prediction,id}' "
+        "AND p.tenant_id = d.tenant_id AND p.request_id = d.request_id "
+        "AND p.workflow_run_id = d.workflow_run_id "
+        "AND p.created_at_verified IS TRUE AND p.created_at IS NOT NULL "
+        "AND p.created_at_provenance = 'application_prediction'))"
     ))
 
     op.execute(sa.text(
@@ -86,23 +93,27 @@ def upgrade():
         "INSERT INTO audit_logs "
         "(id, tenant_id, actor_user_id, entity_type, entity_id, action, metadata, created_at) "
         "SELECT gen_random_uuid(), d.tenant_id, NULL, 'decision', d.id, "
-        "'decision_revoked_unverified_prediction_timestamp', "
+        "'decision_authority_invalidated_unverified_prediction_timestamp', "
         "jsonb_build_object('migration', 'a73e91c5d042', "
-        "'reason', 'historical_prediction_timestamp_provenance_unavailable'), now() "
-        "FROM decisions d JOIN _untrusted_prediction_authority u ON u.id = d.id"
+        "'reason', 'historical_prediction_timestamp_provenance_unavailable', "
+        "'previous_authorization_status', d.authorization_status), now() "
+        "FROM decisions d JOIN _untrusted_prediction_authority u ON u.id = d.id "
+        "WHERE u.prior_authorization_status = 'authoritative'"
     ))
     op.execute(sa.text(
         "UPDATE decisions SET authorization_status = 'revoked', "
         "revoked_at = COALESCE(revoked_at, now()) "
-        "WHERE id IN (SELECT id FROM _untrusted_prediction_authority)"
+        "WHERE authorization_status = 'authoritative' AND id IN "
+        "(SELECT id FROM _untrusted_prediction_authority)"
     ))
 
     op.execute(sa.text(
         "INSERT INTO audit_logs "
         "(id, tenant_id, actor_user_id, entity_type, entity_id, action, metadata, created_at) "
         "SELECT gen_random_uuid(), a.tenant_id, NULL, 'approval_task', a.id, "
-        "'approval_cancelled_unverified_prediction_timestamp', "
-        "jsonb_build_object('migration', 'a73e91c5d042', 'previous_status', a.status), now() "
+        "'approval_cancelled_invalid_decision_authority', "
+        "jsonb_build_object('migration', 'a73e91c5d042', 'previous_status', a.status, "
+        "'decision_authorization_status', u.prior_authorization_status), now() "
         "FROM approval_tasks a JOIN _untrusted_prediction_authority u "
         "ON u.id = a.decision_id "
         "WHERE a.status IN ('pending','assigned','escalated','approved')"
@@ -110,7 +121,7 @@ def upgrade():
     op.execute(sa.text(
         "UPDATE approval_tasks SET status = 'cancelled', "
         "resolved_at = COALESCE(resolved_at, now()), "
-        "comments = 'Cancelled: decision evidence timestamp provenance is unverified' "
+        "comments = 'Cancelled: underlying decision authority is invalid' "
         "WHERE status IN ('pending','assigned','escalated','approved') "
         "AND decision_id IN (SELECT id FROM _untrusted_prediction_authority)"
     ))
@@ -119,9 +130,10 @@ def upgrade():
         "INSERT INTO audit_logs "
         "(id, tenant_id, actor_user_id, entity_type, entity_id, action, metadata, created_at) "
         "SELECT gen_random_uuid(), a.tenant_id, NULL, 'automation_action', a.id, "
-        "'automation_authority_invalidated_unverified_prediction_timestamp', "
+        "'automation_authority_invalidated_untrusted_decision', "
         "jsonb_build_object('migration', 'a73e91c5d042', 'previous_status', a.status, "
-        "'completed_action_preserved', (a.status = 'completed')), now() "
+        "'completed_action_preserved', (a.status = 'completed'), "
+        "'decision_authorization_status', u.prior_authorization_status), now() "
         "FROM automation_actions a JOIN _untrusted_prediction_authority u "
         "ON u.id = a.decision_id WHERE a.status != 'cancelled'"
     ))
@@ -129,7 +141,7 @@ def upgrade():
         "UPDATE automation_actions SET status = 'cancelled', "
         "result = COALESCE(result, '{}'::jsonb) || jsonb_build_object(" 
         "'authorization_invalidated', true, "
-        "'reason', 'unverified_prediction_timestamp', 'legacy_status', status), "
+        "'reason', 'unsupported_decision_authority', 'legacy_status', status), "
         "authorization_snapshot = COALESCE(authorization_snapshot, '{}'::jsonb) || "
         "jsonb_build_object('authorization_invalidated', true) "
         "WHERE status IN ('pending','failed','uncertain') "
@@ -139,7 +151,7 @@ def upgrade():
         "UPDATE automation_actions SET "
         "result = COALESCE(result, '{}'::jsonb) || jsonb_build_object(" 
         "'historical_authorization_invalidated', true, "
-        "'reason', 'unverified_prediction_timestamp'), "
+        "'reason', 'unsupported_decision_authority'), "
         "authorization_snapshot = COALESCE(authorization_snapshot, '{}'::jsonb) || "
         "jsonb_build_object('historical_authorization_invalidated', true) "
         "WHERE status = 'completed' "
@@ -153,28 +165,38 @@ def upgrade():
         "SELECT gen_random_uuid(), r.tenant_id, r.id, NULL, "
         "'decision_authority_invalidated', "
         "jsonb_build_object('migration', 'a73e91c5d042', "
-        "'reason', 'unverified_prediction_timestamp'), now(), r.status, 'in_review', "
-        "'Decision evidence timestamp provenance is unverified' "
+        "'reason', 'no_supported_authoritative_decision'), now(), r.status, 'in_review', "
+        "'No supported authoritative decision remains after evidence validation' "
         "FROM business_requests r WHERE r.status IN ('approved','rejected') "
         "AND EXISTS (SELECT 1 FROM _untrusted_prediction_authority u "
-        "WHERE u.tenant_id = r.tenant_id AND u.request_id = r.id)"
+        "WHERE u.tenant_id = r.tenant_id AND u.request_id = r.id "
+        ") AND NOT EXISTS (SELECT 1 FROM decisions d "
+        "WHERE d.tenant_id = r.tenant_id AND d.request_id = r.id "
+        "AND d.authorization_status = 'authoritative')"
     ))
     op.execute(sa.text(
         "INSERT INTO audit_logs "
         "(id, tenant_id, actor_user_id, entity_type, entity_id, action, metadata, created_at) "
         "SELECT gen_random_uuid(), r.tenant_id, NULL, 'business_request', r.id, "
-        "'request_returned_to_review_unverified_prediction_timestamp', "
+        "'request_returned_to_review_unsupported_decision_authority', "
         "jsonb_build_object('migration', 'a73e91c5d042', 'previous_status', r.status), now() "
         "FROM business_requests r WHERE r.status IN ('approved','rejected') "
         "AND EXISTS (SELECT 1 FROM _untrusted_prediction_authority u "
-        "WHERE u.tenant_id = r.tenant_id AND u.request_id = r.id)"
+        "WHERE u.tenant_id = r.tenant_id AND u.request_id = r.id) "
+        "AND NOT EXISTS (SELECT 1 FROM decisions d "
+        "WHERE d.tenant_id = r.tenant_id AND d.request_id = r.id "
+        "AND d.authorization_status = 'authoritative')"
     ))
     op.execute(sa.text(
         "UPDATE business_requests SET status = 'in_review', updated_at = now() "
         "WHERE status IN ('approved','rejected') AND EXISTS ("
         "SELECT 1 FROM _untrusted_prediction_authority u "
         "WHERE u.tenant_id = business_requests.tenant_id "
-        "AND u.request_id = business_requests.id)"
+        "AND u.request_id = business_requests.id) "
+        "AND NOT EXISTS (SELECT 1 FROM decisions d "
+        "WHERE d.tenant_id = business_requests.tenant_id "
+        "AND d.request_id = business_requests.id "
+        "AND d.authorization_status = 'authoritative')"
     ))
 
 

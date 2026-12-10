@@ -1301,6 +1301,59 @@ def test_invalid_prediction_age_configuration_fails_closed(decision_db, monkeypa
     assert decision.outcome == "held"
 
 
+@pytest.mark.parametrize("mismatch", ["tenant", "request", "workflow"])
+def test_mismatched_prediction_scope_cannot_auto_approve(decision_db, mismatch):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db, amount=400
+    )
+    if mismatch == "tenant":
+        other_tenant, other_submitter, _, other_request, other_run = (
+            create_decision_context(decision_db, amount=400)
+        )
+        add_verified_prediction(decision_db, other_tenant, other_request, other_run)
+    elif mismatch == "request":
+        other_request = BusinessRequest(
+            tenant_id=tenant_id,
+            submitted_by=submitter_id,
+            request_type="purchase_request",
+            status="in_review",
+            payload={"amount": 400, "currency": "USD"},
+        )
+        decision_db.add(other_request)
+        decision_db.flush()
+        other_run = WorkflowRun(
+            tenant_id=tenant_id,
+            request_id=other_request.id,
+            workflow_type="purchase_request",
+            status="ready_for_decision",
+            created_by=submitter_id,
+            idempotency_key=f"other:{other_request.id}",
+            metadata_json={"workflow_version": "1.0"},
+        )
+        decision_db.add(other_run)
+        decision_db.commit()
+        add_verified_prediction(decision_db, tenant_id, other_request, other_run)
+    else:
+        other_run = WorkflowRun(
+            tenant_id=tenant_id,
+            request_id=request.id,
+            workflow_type="purchase_request",
+            status="ready_for_decision",
+            created_by=submitter_id,
+            idempotency_key=f"other:{request.id}",
+            metadata_json={"workflow_version": "1.0"},
+        )
+        decision_db.add(other_run)
+        decision_db.commit()
+        add_verified_prediction(decision_db, tenant_id, request, other_run)
+    decision = evaluate_purchase_decision(
+        decision_db, tenant_id, request.id, actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+    assert decision_db.get(BusinessRequest, request.id).status == "in_review"
+
+
 def test_approval_is_revoked_if_prediction_becomes_stale(decision_db):
     tenant_id, submitter_id, approver_id, request, run = create_decision_context(
         decision_db, amount=9000

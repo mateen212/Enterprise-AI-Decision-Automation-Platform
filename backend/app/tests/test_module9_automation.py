@@ -377,6 +377,16 @@ def test_automation_rechecks_prediction_freshness(automation_db):
         )
 
 
+def test_revoked_decision_cannot_execute_automation(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    decision.authorization_status = "revoked"
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="revoked or superseded"):
+        execute_mock_purchase_order(
+            automation_db, tenant_id, request.id, user_id, decision_id=decision.id,
+        )
+
+
 def test_unapproved_and_cross_tenant_actions_fail_closed(automation_db):
     tenant_id, user_id, request, decision = create_action_context(
         automation_db,
