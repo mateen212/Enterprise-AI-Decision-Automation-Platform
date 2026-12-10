@@ -35,6 +35,7 @@ from backend.app.models import (
     LLMAnalysis,
     MLModel,
     MLModelDeployment,
+    ModelPromotionApproval,
     RequestEvent,
     Tenant,
     User,
@@ -63,9 +64,9 @@ def postgres_context(tmp_path, monkeypatch):
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "d5b4e0a7c91f":
+    if current != "f11a10d4f221":
         engine.dispose()
-        pytest.fail("Disposable PostgreSQL database must be migrated to current head")
+        pytest.fail("Disposable PostgreSQL database must be migrated to current migration head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     tenant_ids: list[UUID] = []
     artifact_root = tmp_path / "artifacts"
@@ -82,29 +83,14 @@ def postgres_context(tmp_path, monkeypatch):
         if tenant_ids:
             with engine.begin() as connection:
                 metadata = MetaData()
-                for table in (
-                    "llm_analyses",
-                    "ml_predictions",
-                    "ml_model_deployments",
-                    "knowledge_chunks",
-                    "knowledge_documents",
-                    "business_requests",
-                    "ml_models",
-                    "users",
+                for table_name in (
+                    "llm_analyses", "ml_predictions", "ml_model_deployments",
+                    "knowledge_chunks", "knowledge_documents", "business_requests", "ml_models",
                 ):
-                    scoped_table = Table(
-                        table,
-                        metadata,
-                        autoload_with=connection,
-                    )
-                    connection.execute(
-                        delete(scoped_table).where(
-                            scoped_table.c.tenant_id.in_(tenant_ids)
-                        )
-                    )
-                connection.execute(
-                    delete(Tenant).where(Tenant.id.in_(tenant_ids))
-                )
+                    table = Table(table_name, metadata, autoload_with=connection)
+                    connection.execute(delete(table).where(table.c.tenant_id.in_(tenant_ids)))
+                # Audit rows and users are removed by the tenant's FK cascade.
+                connection.execute(delete(Tenant).where(Tenant.id.in_(tenant_ids)))
         engine.dispose()
 
 
@@ -240,6 +226,15 @@ def test_postgres_model_prediction_and_analysis_are_tenant_scoped(
             tenant_a,
             purchase_training_examples(),
         )
+        db.add(ModelPromotionApproval(
+            tenant_id=tenant_a,
+            model_id=model.id,
+            requested_by=user_a,
+            resolved_by=user_a,
+            status="approved",
+            evaluation_json={"meets_minimum": True},
+        ))
+        db.commit()
         activate_purchase_model(db, tenant_a, model.id)
         request_b = BusinessRequest(
             tenant_id=tenant_b,
@@ -390,7 +385,7 @@ def test_postgres_concurrent_model_activation_keeps_one_deployment(
     postgres_context,
 ):
     session_factory, cleanup_ids = postgres_context
-    tenant_id, _ = create_tenant_user(session_factory, cleanup_ids, "Concurrent")
+    tenant_id, user_id = create_tenant_user(session_factory, cleanup_ids, "Concurrent")
     with session_factory() as db:
         first = train_purchase_model(
             db,
@@ -402,6 +397,16 @@ def test_postgres_concurrent_model_activation_keeps_one_deployment(
             tenant_id,
             purchase_training_examples(),
         )
+        for model in (first, second):
+            db.add(ModelPromotionApproval(
+                tenant_id=tenant_id,
+                model_id=model.id,
+                requested_by=user_id,
+                resolved_by=user_id,
+                status="approved",
+                evaluation_json={"meets_minimum": True},
+            ))
+        db.commit()
         model_ids = [first.id, second.id]
 
     def activate(model_id):

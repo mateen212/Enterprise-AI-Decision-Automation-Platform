@@ -50,11 +50,11 @@ def migration_db():
     current = connection.exec_driver_sql(
         "SELECT version_num FROM alembic_version"
     ).scalar_one()
-    if current not in {"a73e91c5d042", "d5b4e0a7c91f"}:
+    if current not in {"a73e91c5d042", "d5b4e0a7c91f", "f11a10d4f221"}:
         transaction.rollback()
         connection.close()
         engine.dispose()
-        pytest.fail("Disposable PostgreSQL test database must be at the Module 7–9 head")
+        pytest.fail("Disposable PostgreSQL test database must be at a compatible migration revision")
     db = Session(bind=connection, join_transaction_mode="create_savepoint")
     try:
         yield db, connection

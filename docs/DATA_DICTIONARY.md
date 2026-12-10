@@ -52,3 +52,25 @@
 The existing domain model stores purchase requests as `purchase_request`. The Module 3 ETL
 canonicalizer accepts `purchase` as an alias and stores it as `purchase_request`; Modules 4-6
 consume that existing canonical value and do not create a second category.
+
+## Module 10 audit and monitoring
+
+| Table / column | Meaning |
+|---|---|
+| `audit_logs.tenant_id`, `actor_user_id` | Tenant owner and optional acting user |
+| `audit_logs.event_type`, `source`, `schema_version` | Stable event classification and producer schema |
+| `request_id`, `workflow_run_id`, `decision_id`, `approval_id`, `automation_action_id` | Optional typed links to lifecycle entities |
+| `outcome`, `metadata_json` | Outcome plus allowlisted/redacted event metadata |
+| `created_at` | Event time; direct update/delete is blocked by DB trigger |
+
+## Module 11 model improvement
+
+| Table / column | Meaning |
+|---|---|
+| `verified_feedback` | One verified `low`/`elevated` label per tenant/request, with provenance, verifier, and timestamp |
+| `model_datasets` | Tenant-owned immutable feature/label snapshot, SHA-256 hash, and train/validation/test counts |
+| `model_training_jobs` | Dataset/model references, bounded configuration, lifecycle status, timestamps, and error category |
+| `model_promotion_approvals` | Independent approval status, requester/resolver, evaluation metrics, and timestamps |
+| `model_drift_reports` | Recent predicted-label distribution, baseline, PSI, threshold, and recommendation |
+
+Dataset snapshots contain allowlisted request features and labels; access remains tenant-restricted. Drift reports are not ground-truth accuracy measurements.

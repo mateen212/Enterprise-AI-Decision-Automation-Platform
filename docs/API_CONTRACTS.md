@@ -127,3 +127,32 @@ longer has an eligible role.
 Execution and reconciliation also reject request payload changes after decision
 evaluation or approval. The server compares canonical purchase payload hashes;
 callers cannot supply or replace the hash.
+
+## Audit and monitoring (Module 10)
+
+| Method and path | Access | Contract |
+|---|---|---|
+| `GET /audit` | tenant admin or auditor | Filtered, tenant-scoped, paginated append-only event list |
+| `GET /audit/events/{event_id}` | tenant admin or auditor | Read one audit event |
+| `GET /audit/requests/{request_id}/timeline` | tenant admin or auditor | Merged tenant request and linked lifecycle timeline |
+| `GET /internal/metrics` | tenant admin or auditor | In-process HTTP count and duration metrics with bounded labels |
+| `GET /health`, `GET /health/ready` | unauthenticated health probes | Liveness and database readiness respectively |
+
+Middleware returns `X-Correlation-ID` and emits structured request summaries. Metrics are process-local and not durable. Audit metadata is allowlisted/redacted; privileged database operators remain outside the tamper-resistance boundary.
+
+## Controlled model improvement (Module 11)
+
+| Method and path | Access | Contract |
+|---|---|---|
+| `POST /ml/feedback/requests/{request_id}` | admin or model reviewer | Record one verified label for a finalized request; submitter may not verify own request |
+| `POST /ml/datasets` | admin or model reviewer | Snapshot tenant verified examples into hashed temporal splits |
+| `GET /ml/datasets`, `GET /ml/training-jobs` | admin, reviewer, or model approver | List tenant-owned governance records |
+| `POST /ml/datasets/{dataset_id}/train` | admin or model reviewer | Train/evaluate candidate and create promotion review |
+| `GET, POST /ml/models/{model_id}/promotion-review` | reviewer/approver to read; admin/model approver to resolve | Independent approve/reject; trainer cannot self-approve |
+| `POST /ml/models/{model_id}/drift-check` | admin or model reviewer | Persist predicted-label PSI report; never deploys a model |
+
+Activation remains `POST /ml/purchase-risk/models/{model_id}/activate` for admin and requires an approved review plus artifact checksum validation.
+
+## Dashboard (Module 12)
+
+`GET /dashboard/` serves the same-origin static UI. Its JSON endpoints are `/api/v1/dashboard/summary`, `/api/v1/dashboard/requests`, and `/api/v1/dashboard/requests/{request_id}`. The UI calls the APIs above; server-side authorization remains authoritative. Dashboard API list/detail responses are tenant-scoped and restrict ordinary users to their own requests.

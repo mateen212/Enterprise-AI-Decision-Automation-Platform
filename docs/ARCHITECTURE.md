@@ -68,18 +68,13 @@ configured, analysis fails explicitly with service-unavailable status.
 
 ## Migrations and persistence
 
-New schema revisions extend the current `d3e2f1a4c6b8` head in order:
-
-1. `4f2c9a7d1b60`: knowledge text, embedding model metadata, vector column, and
-   HNSW index.
-2. `8b7e3d1f6c42`: model artifact/evaluation metadata and deployment pointer.
-3. `1c6a9f3d8e52`: structured LLM analysis records.
-
-The vector extension is created if absent and deliberately retained on
-downgrade. Downgrading the Module 4 revision drops its new content/embedding
-columns; downgrading Modules 5-6 drops their added model/analysis columns or
-tables. Back up the database before downgrading. These migrations do not alter
-historical revisions or Module 3 tables.
+Alembic is the schema source of truth. The existing chain includes the Module 4-6
+knowledge, model, and analysis revisions, the Modules 7-9 decision-authority
+revision `d5b4e0a7c91f`, then Module 10 audit revision `e10a10d4f221` and
+Module 11 model-governance revision `f11a10d4f221`. Module 12 adds no database
+schema. Review migration parent IDs and constraints in
+`backend/migrations/versions/`; run migration rehearsals only on disposable
+databases. The audit immutability migration is forward-only.
 
 ## Local configuration
 
@@ -89,3 +84,23 @@ for embedding/classifier artifacts. The default local LLM URL is
 Ollama on the host and pull that model before analysis. The embedding model is
 downloaded from Hugging Face on first use and cached locally; deployments
 without outbound model-download access must pre-populate that cache.
+
+## Modules 7-12 architecture boundary
+
+Modules 7-9 provide staged workflow, deterministic decisions/human approvals, and
+mock automation. Module 10 adds correlated audit timelines and bounded process
+metrics. Module 11 adds verified labels, immutable snapshots, candidate evaluation,
+independent promotion, explicit activation, and advisory drift reports. Module 12
+serves a same-origin static dashboard. The dashboard calls the same APIs and is not
+an authorization boundary. See `docs/modules/` and `docs/architecture/` for
+responsibility, operation, and limitation details.
+
+## Architecture documentation index
+
+- [Problem and business requirements](architecture/01_PROBLEM_AND_BUSINESS_REQUIREMENTS.md)
+- [Data architecture](architecture/02_DATA_ARCHITECTURE.md)
+- [AI/ML architecture](architecture/03_AI_ML_ARCHITECTURE.md)
+- [System architecture](architecture/04_SYSTEM_ARCHITECTURE.md)
+- [Technology decisions](architecture/05_TECHNOLOGY_DECISIONS.md)
+- [Proposed AWS deployment](architecture/06_AWS_DEPLOYMENT_ARCHITECTURE.md)
+- [Monitoring, security, and cost](architecture/07_MONITORING_SECURITY_COST.md)

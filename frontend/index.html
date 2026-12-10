@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Enterprise AI Platform</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #142338; background: #f3f6fa; }
+    * { box-sizing: border-box; } body { margin: 0; } header { background: #12243b; color: white; padding: 18px max(20px, calc((100% - 1160px)/2)); display: flex; align-items: center; justify-content: space-between; }
+    main { max-width: 1160px; margin: 28px auto; padding: 0 20px; } h1 { margin: 0; font-size: 20px; } h2 { font-size: 18px; margin: 0 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; } .card { background: white; border: 1px solid #dce4ed; border-radius: 10px; padding: 18px; margin-bottom: 18px; box-shadow: 0 2px 8px #13243b0a; }
+    .wide { grid-column: 1 / -1; } label { display: block; font-size: 13px; margin: 10px 0 4px; color: #50627a; } input { width: 100%; padding: 10px; border: 1px solid #c7d2df; border-radius: 6px; }
+    button { border: 0; border-radius: 6px; padding: 9px 13px; color: white; background: #1769aa; cursor: pointer; margin: 4px 4px 4px 0; } button.secondary { color: #18334f; background: #e5edf5; } button.danger { background: #a9323a; }
+    table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #e7edf3; vertical-align: top; } th { color: #50627a; font-size: 12px; text-transform: uppercase; }
+    .muted { color: #68798d; } .status { font-weight: 650; } #app { display: none; } #error { color: #a9323a; min-height: 1.4em; } .badge { background: #eaf1f8; border-radius: 20px; padding: 3px 9px; font-size: 12px; }
+    @media (max-width: 780px) { .grid { grid-template-columns: 1fr; } .wide { grid-column: auto; } table { font-size: 13px; } th, td { padding: 7px 4px; } }
+  </style>
+</head>
+<body>
+  <header><h1>Enterprise AI Decision &amp; Automation Platform</h1><span id="identity" class="muted"></span></header>
+  <main>
+    <section id="login" class="card" style="max-width:440px;margin:50px auto">
+      <h2>Sign in</h2>
+      <form id="login-form">
+        <label for="tenant">Tenant ID</label><input id="tenant" autocomplete="organization" required>
+        <label for="email">Email</label><input id="email" type="email" autocomplete="username" required>
+        <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+        <p id="error" role="alert"></p><button type="submit">Sign in</button>
+      </form>
+      <p class="muted">Your session token stays in memory and is cleared when this page closes.</p>
+    </section>
+    <section id="app">
+      <div class="grid">
+        <section class="card"><h2>Request summary</h2><div id="summary" class="muted">Loading…</div></section>
+        <section class="card"><h2>Session</h2><div id="profile"></div><button class="secondary" id="refresh">Refresh</button><button class="secondary" id="logout">Sign out</button></section>
+        <section class="card"><h2>Model registry</h2><button id="create-dataset" class="secondary">Snapshot verified labels</button><div id="dataset-status" class="muted"></div><div id="models" class="muted">Loading…</div></section>
+        <section class="card wide"><h2>Purchase requests</h2><label for="request-search">Search this tenant's visible requests</label><input id="request-search" placeholder="Title, vendor, department"><label for="request-status">Filter by status</label><select id="request-status"><option value="">All statuses</option><option>submitted</option><option>in_review</option><option>approved</option><option>rejected</option><option>completed</option></select><button id="search-requests" class="secondary">Search</button><div id="requests" class="muted">Loading…</div></section>
+        <section class="card wide"><h2>Request detail</h2><div id="request-detail" class="muted">Select a request to inspect its evidence and lifecycle.</div></section>
+        <section class="card wide" id="audit-card" style="display:none"><h2>Audit timeline</h2><div id="audit-timeline" class="muted">Select a request to load its linked events.</div></section>
+        <section class="card wide"><h2>Human approvals</h2><div id="approvals" class="muted">Loading…</div></section>
+      </div>
+    </section>
+  </main>
+  <script src="/dashboard/app.js" defer></script>
+</body>
+</html>

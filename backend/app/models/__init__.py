@@ -25,6 +25,11 @@ from backend.app.models.entities import (
     ImportError,
     WorkflowDefinition,
     WorkflowEvent,
+    VerifiedFeedback,
+    ModelDataset,
+    ModelPromotionApproval,
+    ModelTrainingJob,
+    ModelDriftReport,
 )
 
 __all__ = [
@@ -54,4 +59,9 @@ __all__ = [
     "ImportError",
     "WorkflowDefinition",
     "WorkflowEvent",
+    "VerifiedFeedback",
+    "ModelDataset",
+    "ModelPromotionApproval",
+    "ModelTrainingJob",
+    "ModelDriftReport",
 ]

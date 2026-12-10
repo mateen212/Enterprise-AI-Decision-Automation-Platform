@@ -79,9 +79,9 @@ def postgres_workflow_db(monkeypatch):
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "d5b4e0a7c91f":
+    if current != "f11a10d4f221":
         engine.dispose()
-        pytest.fail("Disposable PostgreSQL database must be migrated to Module 7 head")
+        pytest.fail("Disposable PostgreSQL database must be migrated to current migration head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     tenant_ids = []
     try:
@@ -91,26 +91,14 @@ def postgres_workflow_db(monkeypatch):
             with engine.begin() as connection:
                 metadata = MetaData()
                 for table_name in (
-                    "workflow_events",
-                    "agent_tasks",
-                    "llm_analyses",
-                    "ml_predictions",
-                    "workflow_runs",
-                    "request_events",
-                    "audit_logs",
-                    "business_requests",
-                    "workflow_definitions",
-                    "policies",
-                    "knowledge_chunks",
-                    "knowledge_documents",
-                    "ml_model_deployments",
-                    "ml_models",
-                    "users",
+                    "workflow_events", "agent_tasks", "llm_analyses", "ml_predictions",
+                    "workflow_runs", "request_events", "business_requests",
+                    "workflow_definitions", "policies", "knowledge_chunks",
+                    "knowledge_documents", "ml_model_deployments", "ml_models",
                 ):
                     table = Table(table_name, metadata, autoload_with=connection)
-                    connection.execute(
-                        delete(table).where(table.c.tenant_id.in_(tenant_ids))
-                    )
+                    connection.execute(delete(table).where(table.c.tenant_id.in_(tenant_ids)))
+                # Audit rows and users are removed by the tenant's FK cascade.
                 connection.execute(delete(Tenant).where(Tenant.id.in_(tenant_ids)))
         engine.dispose()
 

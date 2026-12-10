@@ -24,6 +24,8 @@ from backend.app.models import (
     MLModel,
     MLModelDeployment,
     MLPrediction,
+    ModelPromotionApproval,
+    ModelTrainingJob,
     Tenant,
 )
 
@@ -117,6 +119,7 @@ def train_purchase_model(
             "algorithm": "DictVectorizer+LogisticRegression",
             "training_samples": len(examples),
             "label_distribution": dict(distribution),
+            "feature_schema_version": "purchase-risk-features-v1",
         },
         artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
         training_data_hash=hashlib.sha256(
@@ -130,6 +133,8 @@ def train_purchase_model(
         created_at=datetime.now(timezone.utc),
     )
     db.add(model)
+    artifact_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    model.metadata_json["artifact_sha256"] = artifact_digest
     try:
         db.commit()
     except SQLAlchemyError:
@@ -144,6 +149,7 @@ def activate_purchase_model(
     db: Session,
     tenant_id: UUID,
     model_id: UUID,
+    actor_user_id: UUID | None = None,
 ) -> MLModel:
     db.execute(
         select(Tenant.id)
@@ -159,12 +165,24 @@ def activate_purchase_model(
     )
     if model is None:
         raise ModelUnavailable("Model not found")
+    promotion = db.scalar(select(ModelPromotionApproval).where(
+        ModelPromotionApproval.tenant_id == tenant_id,
+        ModelPromotionApproval.model_id == model_id,
+    ).with_for_update())
+    if promotion is None or promotion.status != "approved":
+        raise ModelConfigurationError(
+            "Candidate model requires an independent promotion approval"
+        )
     expected_artifact_key = f"{tenant_id}/{model.id.hex}.joblib"
     if (
         model.artifact_key != expected_artifact_key
         or not _artifact_path(tenant_id, model.id).is_file()
     ):
         raise ModelArtifactUnavailable("Candidate model artifact is unavailable")
+    expected_checksum = (model.metadata_json or {}).get("artifact_sha256")
+    actual_checksum = hashlib.sha256(_artifact_path(tenant_id, model.id).read_bytes()).hexdigest()
+    if not expected_checksum or expected_checksum != actual_checksum:
+        raise ModelArtifactUnavailable("Candidate model artifact checksum is invalid")
     if not model.metrics_json or (
         float(model.metrics_json.get("holdout_accuracy", 0.0))
         < MINIMUM_ACTIVATION_ACCURACY
@@ -173,6 +191,8 @@ def activate_purchase_model(
             "Model does not meet the minimum holdout accuracy for activation"
         )
     deployment = db.get(MLModelDeployment, (tenant_id, TASK_TYPE))
+    previous_model_id = deployment.model_id if deployment is not None else None
+    was_retired = model.status == "retired"
     if deployment is None:
         deployment = MLModelDeployment(
             tenant_id=tenant_id,
@@ -191,6 +211,27 @@ def activate_purchase_model(
         .values(status="retired")
     )
     model.status = "active"
+    from backend.app.audit.service import append_audit_event
+    append_audit_event(
+        db,
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        entity_type="ml_model",
+        entity_id=model.id,
+        event_type=(
+            "ml_model_rollback"
+            if previous_model_id is not None and previous_model_id != model.id
+            and was_retired
+            else "ml_model_activated"
+        ),
+        source="module_11",
+        outcome="active",
+        metadata={
+            "model_version": model.version,
+            "dataset_id": str(promotion.dataset_id),
+            "previous_model_id": str(previous_model_id) if previous_model_id else None,
+        },
+    )
     db.commit()
     db.refresh(model)
     return model

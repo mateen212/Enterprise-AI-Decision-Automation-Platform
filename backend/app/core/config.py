@@ -137,6 +137,14 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
     )
 
+    model_drift_psi_threshold: float = Field(
+        default=0.25,
+        alias="MODEL_DRIFT_PSI_THRESHOLD",
+        gt=0.0,
+        le=10.0,
+        allow_inf_nan=False,
+    )
+
     @model_validator(mode="after")
     def validate_security_settings(self):
         secret_bytes = bytes.fromhex(self.jwt_secret_key)

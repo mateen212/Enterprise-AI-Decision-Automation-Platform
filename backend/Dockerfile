@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/
+COPY frontend/ ./frontend/
 COPY alembic.ini ./alembic.ini
 
 EXPOSE 8000

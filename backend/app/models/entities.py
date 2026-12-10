@@ -1760,6 +1760,18 @@ class AuditLog(Base):
             "entity_type",
             "entity_id",
         ),
+        Index(
+            "ix_audit_logs_tenant_event_created",
+            "tenant_id",
+            "event_type",
+            "created_at",
+        ),
+        Index(
+            "ix_audit_logs_tenant_request_created",
+            "tenant_id",
+            "request_id",
+            "created_at",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -1803,8 +1815,126 @@ class AuditLog(Base):
         String(100),
     )
 
+    event_type: Mapped[str] = mapped_column(String(120), nullable=False, default="legacy")
+    request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    decision_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    automation_action_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    outcome: Mapped[str | None] = mapped_column(String(40))
+    source: Mapped[str] = mapped_column(String(80), nullable=False, default="legacy")
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         default=utcnow,
     )
+
+
+class VerifiedFeedback(Base):
+    __tablename__ = "verified_feedback"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "request_id", name="uq_feedback_tenant_request"),
+        ForeignKeyConstraint(["tenant_id", "request_id"], ["business_requests.tenant_id", "business_requests.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(["tenant_id", "verified_by"], ["users.tenant_id", "users.id"]),
+        Index("ix_feedback_tenant_verified_created", "tenant_id", "verified", "verified_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    label: Mapped[str] = mapped_column(String(30), nullable=False)
+    provenance: Mapped[str] = mapped_column(String(50), nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    verified_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ModelDataset(Base):
+    __tablename__ = "model_datasets"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_model_datasets_tenant_id"),
+        ForeignKeyConstraint(["tenant_id"], ["tenants.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(["tenant_id", "created_by"], ["users.tenant_id", "users.id"]),
+        Index("ix_model_datasets_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    version: Mapped[str] = mapped_column(String(60), nullable=False)
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    train_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    validation_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    test_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot_json: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ModelPromotionApproval(Base):
+    __tablename__ = "model_promotion_approvals"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "model_id", name="uq_model_promotion_tenant_model"),
+        ForeignKeyConstraint(["tenant_id", "model_id"], ["ml_models.tenant_id", "ml_models.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(["tenant_id", "requested_by"], ["users.tenant_id", "users.id"], name="fk_model_promotion_requested_user"),
+        ForeignKeyConstraint(["tenant_id", "resolved_by"], ["users.tenant_id", "users.id"], name="fk_model_promotion_resolved_user"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    model_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    dataset_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    requested_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    resolved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    evaluation_json: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ModelTrainingJob(Base):
+    __tablename__ = "model_training_jobs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_model_training_jobs_tenant_id"),
+        ForeignKeyConstraint(["tenant_id", "dataset_id"], ["model_datasets.tenant_id", "model_datasets.id"]),
+        ForeignKeyConstraint(["tenant_id", "requested_by"], ["users.tenant_id", "users.id"]),
+        ForeignKeyConstraint(["tenant_id", "model_id"], ["ml_models.tenant_id", "ml_models.id"]),
+        CheckConstraint("status IN ('pending','running','completed','failed')", name="ck_model_training_jobs_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    dataset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    model_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    requested_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    feature_schema_version: Mapped[str] = mapped_column(String(40), nullable=False, default="purchase-risk-features-v1")
+    configuration_json: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    error_category: Mapped[str | None] = mapped_column(String(80))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ModelDriftReport(Base):
+    __tablename__ = "model_drift_reports"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "model_id"], ["ml_models.tenant_id", "ml_models.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(["tenant_id", "created_by"], ["users.tenant_id", "users.id"]),
+        Index("ix_model_drift_tenant_model_created", "tenant_id", "model_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    model_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    observed_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    baseline_distribution: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False)
+    observed_distribution: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False)
+    psi: Mapped[float] = mapped_column(Float, nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    recommendation: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

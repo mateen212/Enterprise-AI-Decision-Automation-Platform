@@ -47,6 +47,7 @@ from backend.app.models import (
     LLMAnalysis,
     MLPrediction,
     MLModel,
+    ModelPromotionApproval,
     Tenant,
     User,
 )
@@ -230,6 +231,18 @@ def training_examples():
     ]
 
 
+def approve_candidate(db, tenant_id, model_id, actor_id):
+    db.add(ModelPromotionApproval(
+        tenant_id=tenant_id,
+        model_id=model_id,
+        requested_by=actor_id,
+        resolved_by=actor_id,
+        status="approved",
+        evaluation_json={"meets_minimum": True},
+    ))
+    db.commit()
+
+
 def test_model_training_requires_explicit_activation_and_persists_prediction(
     db_session,
     monkeypatch,
@@ -248,6 +261,7 @@ def test_model_training_requires_explicit_activation_and_persists_prediction(
     assert candidate.metrics_json["holdout_samples"] == 4
     assert db_session.get(MLModel, candidate.id).status == "candidate"
 
+    approve_candidate(db_session, tenant_id, candidate.id, user_id)
     active = activate_purchase_model(db_session, tenant_id, candidate.id)
     assert active.status == "active"
 
@@ -291,6 +305,7 @@ def test_missing_model_artifact_cannot_be_activated(
         ),
     )
     candidate = train_purchase_model(db_session, tenant_id, training_examples())
+    approve_candidate(db_session, tenant_id, candidate.id, _)
     ml_service._artifact_path(tenant_id, candidate.id).unlink()
     with pytest.raises(ModelArtifactUnavailable):
         activate_purchase_model(db_session, tenant_id, candidate.id)
@@ -310,6 +325,7 @@ def test_model_artifact_cannot_emit_an_approval_label(
         ),
     )
     candidate = train_purchase_model(db_session, tenant_id, training_examples())
+    approve_candidate(db_session, tenant_id, candidate.id, user_id)
     active = activate_purchase_model(db_session, tenant_id, candidate.id)
     request = BusinessRequest(
         tenant_id=tenant_id,

@@ -23,6 +23,11 @@ def test_all_blueprint_entities_are_registered():
         "integrations",
         "automation_actions",
         "audit_logs",
+        "verified_feedback",
+        "model_datasets",
+        "model_promotion_approvals",
+        "model_training_jobs",
+        "model_drift_reports",
     }
 
     assert expected.issubset(set(Base.metadata.tables))

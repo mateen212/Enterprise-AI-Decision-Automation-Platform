@@ -71,3 +71,25 @@ Knowledge documents and chunks use tenant-aware foreign keys. Model deployment u
 Predictions and analyses bind requests to their tenant. The three additive revisions follow the
 existing `d3e2f1a4c6b8` head; see [Architecture](./ARCHITECTURE.md) for revision and downgrade
 notes. The HNSW vector index accelerates cosine search; the query still applies the tenant filter.
+
+## Modules 7-11 additions
+
+```mermaid
+erDiagram
+    TENANTS ||--o{ AUDIT_LOGS : owns
+    TENANTS ||--o{ VERIFIED_FEEDBACK : owns
+    BUSINESS_REQUESTS ||--o| VERIFIED_FEEDBACK : labeled_by
+    TENANTS ||--o{ MODEL_DATASETS : snapshots
+    TENANTS ||--o{ MODEL_TRAINING_JOBS : tracks
+    MODEL_DATASETS ||--o{ MODEL_TRAINING_JOBS : trains
+    ML_MODELS ||--o| MODEL_PROMOTION_APPROVALS : reviewed_by
+    MODEL_DATASETS ||--o{ MODEL_PROMOTION_APPROVALS : evaluated_from
+    ML_MODELS ||--o{ MODEL_DRIFT_REPORTS : monitored_by
+    BUSINESS_REQUESTS ||--o{ DECISIONS : evaluated
+    BUSINESS_REQUESTS ||--o{ APPROVAL_TASKS : reviewed
+    BUSINESS_REQUESTS ||--o{ AUTOMATION_ACTIONS : executed
+```
+
+Audit logs include tenant and typed lifecycle references plus redacted metadata. Module 11 adds verified feedback, immutable dataset snapshots, promotion approvals, training jobs and drift reports. Model evaluation and promotion are tenant scoped. See the ORM entities and the Module 10/11 Alembic revisions for exact constraints. This ERD is a scope diagram and omits pre-existing Module 1-3 entities and some composite foreign-key details.
+
+The schema lineage now extends through the additive Modules 10 and 11 revisions after the Modules 7-9 head. Use `alembic history` on the checkout for the exact full lineage; migrations are forward-only where audit immutability cannot be safely reversed.

@@ -70,3 +70,12 @@ Module 4-6 limitations: no OCR, DOCX, object storage, scheduled retention, exter
 database row-level security, workflow orchestration, deterministic approval engine, or action
 execution is implemented. No live Ollama provider test can pass until the operator configures
 and starts Ollama with the selected model.
+## Modules 7-12 authority, audit, and model governance
+
+Modules 7-9 enforce tenant-scoped workflow, deterministic policy decisions, separate human approval, payload-hash validation, current role/policy revalidation, and idempotent mock automation. The submitter cannot resolve their own human approval. The Module 9 adapter is mock-only. See the module-specific documents for exact role rules and failure paths.
+
+Module 10 audit/timeline and metrics endpoints require tenant `admin` or `auditor`; every query carries the authenticated tenant. Audit metadata is redacted and the PostgreSQL trigger rejects direct updates/deletes. This protects against ordinary application writes, not database owner/superuser actions. The current metrics are in-memory and need centralized export for operations.
+
+Module 11 labels can be submitted only by `admin` or `model_reviewer`, for terminal requests, and never by the request submitter. Dataset preparation uses verified labels and tenant-owned, allowlisted features. Promotion requires a distinct reviewer (`model_approver` or tenant admin); activation is explicit admin action and verifies approval and artifact checksum. Drift reports are advisory and do not deploy or roll back models. The generic legacy train endpoint produces candidates without controlled promotion records and therefore cannot pass the new activation gate.
+
+The dashboard is a convenience client only. Its in-memory bearer token is not persisted, and API authorization is enforced independently of UI controls. Do not interpret dashboard visibility or any model output as authorization.

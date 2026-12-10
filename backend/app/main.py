@@ -1,4 +1,10 @@
-from fastapi import FastAPI
+import logging
+import time
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 from backend.app.api.routes.health import router as health_router
 from backend.app.core.config import get_settings
@@ -13,6 +19,11 @@ from backend.app.api.routes.requests import router as requests_router
 from backend.app.api.routes.workflows import router as workflows_router
 from backend.app.api.routes.decisions import router as decisions_router
 from backend.app.api.routes.automation import router as automation_router
+from backend.app.api.routes.audit import router as audit_router
+from backend.app.api.routes.monitoring import router as monitoring_router
+from backend.app.api.routes.dashboard import router as dashboard_router
+from backend.app.audit.context import reset_correlation_id, set_correlation_id
+from backend.app.monitoring.metrics import record_request
 
 
 settings = get_settings()
@@ -22,6 +33,53 @@ app = FastAPI(
     version=settings.app_version,
     description="Multi-tenant enterprise decision and automation API",
 )
+
+logger = logging.getLogger("backend.http")
+
+
+@app.middleware("http")
+async def observe_request(request: Request, call_next):
+    supplied = request.headers.get("x-correlation-id", "")
+    safe_correlation = (
+        1 <= len(supplied) <= 64
+        and supplied.isascii()
+        and all(char.isalnum() or char in "._:-" for char in supplied)
+    )
+    correlation_id = supplied if safe_correlation else str(uuid4())
+    token = set_correlation_id(correlation_id)
+    started = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Correlation-ID"] = correlation_id
+        return response
+    except Exception as error:
+        logger.error(
+            "http_request_failed",
+            extra={
+                "correlation_id": correlation_id,
+                "method": request.method,
+                "error_category": type(error).__name__,
+            },
+        )
+        raise
+    finally:
+        duration = time.perf_counter() - started
+        record_request(request.method, status_code, duration)
+        route = request.scope.get("route")
+        route_template = getattr(route, "path", "unmatched")
+        logger.info(
+            "http_request_completed",
+            extra={
+                "correlation_id": correlation_id,
+                "method": request.method,
+                "route": route_template,
+                "status_code": status_code,
+                "duration_seconds": round(duration, 6),
+            },
+        )
+        reset_correlation_id(token)
 
 app.include_router(health_router)
 app.include_router(identity_router)
@@ -35,3 +93,10 @@ app.include_router(requests_router)
 app.include_router(workflows_router)
 app.include_router(decisions_router)
 app.include_router(automation_router)
+app.include_router(audit_router)
+app.include_router(monitoring_router)
+app.include_router(dashboard_router)
+
+frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+if frontend_dir.is_dir():
+    app.mount("/dashboard", StaticFiles(directory=frontend_dir, html=True), name="dashboard")
