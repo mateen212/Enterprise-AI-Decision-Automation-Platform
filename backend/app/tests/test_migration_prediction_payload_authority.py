@@ -50,7 +50,7 @@ def migration_db():
     current = connection.exec_driver_sql(
         "SELECT version_num FROM alembic_version"
     ).scalar_one()
-    if current not in {"a73e91c5d042", "d5b4e0a7c91f", "f11a10d4f221"}:
+    if current not in {"a73e91c5d042", "d5b4e0a7c91f", "f11a10d4f221", "ab37d921c450", "c1e93ab7420f", "d2471c9e83aa"}:
         transaction.rollback()
         connection.close()
         engine.dispose()

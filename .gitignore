@@ -3,6 +3,8 @@
 .env
 .env.*
 !.env.example
+data/local-dev-login.txt
+data/platform-admin-login.txt
 models/artifacts/*
 !models/artifacts/.gitkeep
 

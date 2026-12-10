@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Float,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -63,6 +64,7 @@ class RequestStatus(str, enum.Enum):
 
 class Tenant(Base):
     __tablename__ = "tenants"
+    __table_args__ = (UniqueConstraint("slug", name="uq_tenants_slug"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -73,6 +75,19 @@ class Tenant(Base):
     name: Mapped[str] = mapped_column(
         String(200),
         nullable=False,
+    )
+
+    slug: Mapped[str] = mapped_column(
+        String(80), nullable=False,
+        default=lambda: f"tenant-{uuid.uuid4().hex[:12]}",
+    )
+
+    timezone: Mapped[str] = mapped_column(
+        String(80), nullable=False, default="UTC", server_default="UTC"
+    )
+
+    locale: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="en", server_default="en"
     )
 
     status: Mapped[str] = mapped_column(
@@ -86,6 +101,60 @@ class Tenant(Base):
         nullable=False,
         default=utcnow,
     )
+
+
+class PlatformAdmin(Base):
+    __tablename__ = "platform_admins"
+    __table_args__ = (
+        CheckConstraint("status IN ('active','suspended')", name="ck_platform_admin_status"),
+        UniqueConstraint("bootstrap_key", name="uq_platform_admin_bootstrap_key"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    bootstrap_key: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TenantInvitation(Base):
+    __tablename__ = "tenant_invitations"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id"], ["tenants.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(["invited_by_platform_admin_id"], ["platform_admins.id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "invited_by_user_id"],
+            ["users.tenant_id", "users.id"],
+        ),
+        UniqueConstraint("token_hash", name="uq_tenant_invitations_token_hash"),
+        CheckConstraint(
+            "(invited_by_platform_admin_id IS NOT NULL) != (invited_by_user_id IS NOT NULL)",
+            name="ck_tenant_invitation_single_inviter",
+        ),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    role_name: Mapped[str] = mapped_column(String(80), nullable=False, default="admin")
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    invited_by_platform_admin_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    invited_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PlatformAuditEvent(Base):
+    __tablename__ = "platform_audit_events"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    actor_admin_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("platform_admins.id")
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    metadata_json: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 # --------------------------------------------------

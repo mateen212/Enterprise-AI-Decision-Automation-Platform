@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Platform Administration</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.5 system-ui,sans-serif; color:#142338; background:#f3f6fa }
+    * { box-sizing:border-box } body { margin:0 } header { background:#12243b;color:white;padding:18px max(20px,calc((100% - 1080px)/2));display:flex;justify-content:space-between }
+    main { max-width:1080px;margin:28px auto;padding:0 20px }.card { background:white;border:1px solid #dce4ed;border-radius:10px;padding:18px;margin-bottom:18px }
+    label { display:block;margin:10px 0 4px;color:#50627a;font-size:13px } input { width:100%;padding:10px;border:1px solid #c7d2df;border-radius:6px }
+    button { border:0;border-radius:6px;padding:9px 13px;color:white;background:#1769aa;cursor:pointer;margin:4px 4px 4px 0 }.secondary { color:#18334f;background:#e5edf5 }.danger { background:#a9323a }
+    table { width:100%;border-collapse:collapse } th,td { text-align:left;padding:9px 8px;border-bottom:1px solid #e7edf3;vertical-align:top }.muted { color:#68798d }[hidden] { display:none!important }
+    #error { color:#a9323a }#invitation { overflow-wrap:anywhere;background:#f6f8fb;padding:10px }
+  </style>
+</head>
+<body>
+  <header><b>Enterprise AI · Platform Administration</b><a href="/dashboard/" style="color:white">Tenant application</a></header>
+  <main>
+    <section id="auth" class="card">
+      <h2>Platform administrator sign in</h2>
+      <form id="login-form">
+        <label for="email">Email</label><input id="email" type="email" autocomplete="username" required>
+        <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+        <button>Sign in</button>
+      </form>
+      <details><summary>First administrator bootstrap</summary>
+        <p class="muted">Available only when the server operator has configured PLATFORM_BOOTSTRAP_TOKEN and no bootstrap administrator exists. Use a privately delivered one-time operator token.</p>
+        <form id="bootstrap-form">
+          <label for="bootstrap-token">Bootstrap token (32–512 characters)</label><input id="bootstrap-token" type="password" minlength="32" maxlength="512" autocomplete="off" required>
+          <label for="bootstrap-email">Administrator email</label><input id="bootstrap-email" type="email" required>
+          <label for="bootstrap-password">New password (12+ characters)</label><input id="bootstrap-password" type="password" minlength="12" autocomplete="new-password" required>
+          <button class="secondary">Create first platform administrator</button>
+        </form>
+      </details>
+    </section>
+    <div id="error" role="alert"></div>
+    <section id="admin" hidden>
+      <section class="card"><h2>Session</h2><span id="profile"></span> <button id="refresh" class="secondary">Refresh</button><button id="logout" class="secondary">Sign out</button></section>
+      <section class="card"><h2>Provision organization</h2>
+        <form id="tenant-form">
+          <label for="tenant-name">Organization name</label><input id="tenant-name" minlength="2" maxlength="200" required>
+          <label for="tenant-slug">Organization identifier (optional)</label><input id="tenant-slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80">
+          <label for="tenant-timezone">Time zone</label><input id="tenant-timezone" value="UTC" required>
+          <label for="tenant-locale">Locale</label><input id="tenant-locale" value="en" required>
+          <label for="first-admin">First tenant administrator email</label><input id="first-admin" type="email" required>
+          <button>Create organization and invitation</button>
+        </form>
+        <p class="muted">The one-time invitation token is shown only in this response. Deliver it through an approved secure channel; email delivery is not configured.</p>
+        <div id="invitation" hidden></div>
+      </section>
+      <section class="card"><h2>Organizations</h2><div id="tenants">Loading…</div></section>
+      <section class="card"><h2>Platform activity</h2><div id="audit">Loading…</div></section>
+    </section>
+  </main>
+  <script src="/dashboard/platform.js" defer></script>
+</body>
+</html>

@@ -8,9 +8,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
-from backend.app.identity.security import decode_access_token
+from backend.app.identity.security import decode_access_token, decode_platform_access_token
 from backend.app.identity.service import get_user_roles
-from backend.app.models import Tenant, User
+from backend.app.models import PlatformAdmin, Tenant, User
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -80,3 +80,27 @@ def require_roles(*allowed_roles: str) -> Callable:
         return current_user
 
     return role_dependency
+
+
+def get_current_platform_admin(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> PlatformAdmin:
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired platform credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if credentials is None:
+        raise unauthorized
+    try:
+        admin_id = decode_platform_access_token(credentials.credentials)
+    except (jwt.InvalidTokenError, ValueError, TypeError):
+        raise unauthorized
+    admin = db.scalar(select(PlatformAdmin).where(
+        PlatformAdmin.id == admin_id,
+        PlatformAdmin.status == "active",
+    ))
+    if admin is None:
+        raise unauthorized
+    return admin

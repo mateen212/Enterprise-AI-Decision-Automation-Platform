@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
+import re
 
 from backend.app.identity.security import (
     create_access_token,
@@ -56,8 +57,10 @@ def register_tenant_admin(
     email: str,
     password: str,
 ):
+    slug = re.sub(r"[^a-z0-9]+", "-", tenant_name.strip().lower()).strip("-")[:70]
     tenant = Tenant(
         name=tenant_name.strip(),
+        slug=slug or "tenant",
         status="active",
     )
 

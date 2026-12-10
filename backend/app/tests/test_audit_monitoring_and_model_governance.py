@@ -47,11 +47,11 @@ def isolated_db():
     connection = engine.connect()
     outer = connection.begin()
     revision = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-    if revision != "f11a10d4f221":
+    if revision != "d2471c9e83aa":
         outer.rollback()
         connection.close()
         engine.dispose()
-        pytest.fail("Disposable database is not at the Modules 10–11 migration head")
+        pytest.fail("Disposable database is not at the current migration head")
     db = Session(bind=connection, join_transaction_mode="create_savepoint")
     try:
         yield db

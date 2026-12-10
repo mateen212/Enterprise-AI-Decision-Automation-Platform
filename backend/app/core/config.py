@@ -27,6 +27,11 @@ class Settings(BaseSettings):
         alias="ALLOW_TENANT_REGISTRATION",
     )
 
+    platform_bootstrap_token: str | None = Field(
+        default=None,
+        alias="PLATFORM_BOOTSTRAP_TOKEN",
+    )
+
     jwt_secret_key: str = Field(
         alias="JWT_SECRET_KEY",
         min_length=64,
@@ -147,6 +152,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security_settings(self):
+        if self.platform_bootstrap_token == "":
+            self.platform_bootstrap_token = None
+        if self.platform_bootstrap_token is not None and len(self.platform_bootstrap_token) < 32:
+            raise ValueError("PLATFORM_BOOTSTRAP_TOKEN must contain at least 32 characters.")
         secret_bytes = bytes.fromhex(self.jwt_secret_key)
 
         if len(set(secret_bytes)) < 16:

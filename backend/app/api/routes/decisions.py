@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.decisions.service import (
@@ -27,7 +28,7 @@ from backend.app.identity.dependencies import (
     get_current_user,
 )
 from backend.app.identity.service import get_user_roles
-from backend.app.models import ApprovalTask, Decision, Policy, User
+from backend.app.models import ApprovalTask, BusinessRequest, Decision, Policy, User
 
 
 router = APIRouter(prefix="/api/v1", tags=["Decisions and Approvals"])
@@ -91,7 +92,16 @@ def _decision_response(decision: Decision) -> dict:
     }
 
 
-def _approval_response(approval: ApprovalTask) -> dict:
+def _approval_response(approval: ApprovalTask, db: Session) -> dict:
+    decision = db.scalar(select(Decision).where(
+        Decision.tenant_id == approval.tenant_id,
+        Decision.id == approval.decision_id,
+    )) if approval.decision_id is not None else None
+    request = db.scalar(select(BusinessRequest).where(
+        BusinessRequest.tenant_id == approval.tenant_id,
+        BusinessRequest.id == approval.request_id,
+    ))
+    rules = (decision.policy_snapshot or {}).get("rules", {}) if decision else {}
     return {
         "id": approval.id,
         "tenant_id": approval.tenant_id,
@@ -106,6 +116,8 @@ def _approval_response(approval: ApprovalTask) -> dict:
         "assigned_at": approval.assigned_at,
         "escalated_at": approval.escalated_at,
         "escalation_count": approval.escalation_count,
+        "required_roles": rules.get("approval_roles", []),
+        "request_owner_id": request.submitted_by if request else None,
     }
 
 
@@ -258,7 +270,7 @@ def get_approvals(
         db, tenant_id, status_value, actor_user_id=current_user.id
     )
     return [
-        _approval_response(task)
+        _approval_response(task, db)
         if tenant_wide or task.assigned_to == current_user.id
         else {
             "id": task.id,
@@ -296,7 +308,7 @@ def resolve_purchase_approval(
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return _approval_response(approval)
+    return _approval_response(approval, db)
 
 
 @router.post("/approvals/{approval_id}/assign")
@@ -323,7 +335,7 @@ def assign_purchase_approval(
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return _approval_response(approval)
+    return _approval_response(approval, db)
 
 
 @router.post("/approvals/{approval_id}/escalate")
@@ -348,7 +360,7 @@ def escalate_purchase_approval(
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return _approval_response(approval)
+    return _approval_response(approval, db)
 
 
 @router.post("/approvals/{approval_id}/cancel")
@@ -373,4 +385,4 @@ def cancel_purchase_approval(
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return _approval_response(approval)
+    return _approval_response(approval, db)

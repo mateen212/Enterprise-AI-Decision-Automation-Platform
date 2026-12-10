@@ -129,6 +129,42 @@ def test_login_requires_correct_tenant_and_password(client):
     assert invalid_login.status_code == 401
 
 
+def test_authenticated_user_can_change_password(client):
+    registration = register_company(
+        client,
+        "Password Change Company",
+        "password-change@example.com",
+        "InitialPassword123!",
+    )
+    user = registration.json()["user"]
+    headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
+
+    rejected = client.post(
+        "/api/v1/auth/change-password",
+        headers=headers,
+        json={"current_password": "WrongPassword123!", "new_password": "ChangedPassword123!"},
+    )
+    assert rejected.status_code == 403
+
+    changed = client.post(
+        "/api/v1/auth/change-password",
+        headers=headers,
+        json={"current_password": "InitialPassword123!", "new_password": "ChangedPassword123!"},
+    )
+    assert changed.status_code == 204
+
+    old_login = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_id": user["tenant_id"], "email": user["email"], "password": "InitialPassword123!"},
+    )
+    new_login = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_id": user["tenant_id"], "email": user["email"], "password": "ChangedPassword123!"},
+    )
+    assert old_login.status_code == 401
+    assert new_login.status_code == 200
+
+
 def test_same_email_can_belong_to_different_tenants(client):
     first = register_company(
         client,

@@ -1,5 +1,8 @@
 from backend.app.models.entities import (
     Tenant,
+    PlatformAdmin,
+    TenantInvitation,
+    PlatformAuditEvent,
     User,
     RequestStatus,
     Role,
@@ -34,6 +37,9 @@ from backend.app.models.entities import (
 
 __all__ = [
     "Tenant",
+    "PlatformAdmin",
+    "TenantInvitation",
+    "PlatformAuditEvent",
     "User",
     "RequestStatus",
     "Role",

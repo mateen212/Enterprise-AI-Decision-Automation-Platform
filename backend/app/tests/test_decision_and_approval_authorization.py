@@ -20,6 +20,7 @@ from backend.app.main import app
 from backend.app.decisions.service import (
     DecisionConflict,
     DecisionForbidden,
+    assign_approval,
     evaluate_purchase_decision,
     resolve_approval,
     upsert_purchase_policy,
@@ -880,6 +881,16 @@ def test_approval_resolution_prevents_self_approval_and_duplicate_resolution(dec
     )
     approver_role = Role(name="approver")
     decision_db.add(approver_role)
+    admin_id = uuid4()
+    admin = User(
+        id=admin_id,
+        tenant_id=tenant_id,
+        email=f"{admin_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    )
+    admin_role = Role(name="admin")
+    decision_db.add_all([admin, admin_role])
     decision_db.flush()
     decision_db.add(
         UserRole(
@@ -888,6 +899,7 @@ def test_approval_resolution_prevents_self_approval_and_duplicate_resolution(dec
             role_id=approver_role.id,
         )
     )
+    decision_db.add(UserRole(tenant_id=tenant_id, user_id=admin_id, role_id=admin_role.id))
     decision_db.commit()
     with pytest.raises(DecisionForbidden, match="submitter"):
         resolve_approval(
@@ -899,6 +911,24 @@ def test_approval_resolution_prevents_self_approval_and_duplicate_resolution(dec
             "approved",
             "self approval",
         )
+    with pytest.raises(DecisionForbidden, match="submitter"):
+        assign_approval(
+            decision_db,
+            tenant_id,
+            approval.id,
+            admin_id,
+            {"admin"},
+            submitter_id,
+        )
+    assigned = assign_approval(
+        decision_db,
+        tenant_id,
+        approval.id,
+        admin_id,
+        {"admin"},
+        approver_id,
+    )
+    assert assigned.assigned_to == approver_id
     resolved = resolve_approval(
         decision_db,
         tenant_id,
@@ -944,7 +974,7 @@ def postgres_decision_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "f11a10d4f221":
+    if current != "d2471c9e83aa":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be at current migration head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)

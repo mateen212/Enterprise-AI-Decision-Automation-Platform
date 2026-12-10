@@ -1698,7 +1698,10 @@ def assign_approval(
         raise DecisionNotFound("Approval task not found")
     if approval.status not in {"pending", "assigned", "escalated"}:
         raise DecisionConflict("Only unresolved approvals can be assigned")
-    if approval.due_date is not None and approval.due_date <= _utcnow():
+    due_date = approval.due_date
+    if due_date is not None and due_date.tzinfo is None:
+        due_date = due_date.replace(tzinfo=timezone.utc)
+    if due_date is not None and due_date <= _utcnow():
         approval.status = "expired"
         approval.resolved_at = _utcnow()
         db.commit()
@@ -1732,6 +1735,8 @@ def assign_approval(
     )
     if request is None:
         raise DecisionNotFound("Request not found")
+    if request.submitted_by == assignee.id:
+        raise DecisionForbidden("A request submitter cannot be assigned to approve their own request")
     if request.status != RequestStatus.IN_REVIEW.value:
         raise DecisionForbidden("Request is not awaiting approval")
     revalidate_decision_policy(
@@ -1840,7 +1845,10 @@ def escalate_approval(
     if decision.payload_hash is not None and decision.payload_hash != current_payload_hash:
         raise DecisionForbidden("Request payload changed after decision")
     now = _utcnow()
-    if approval.due_date is not None and approval.due_date <= now:
+    due_date = approval.due_date
+    if due_date is not None and due_date.tzinfo is None:
+        due_date = due_date.replace(tzinfo=timezone.utc)
+    if due_date is not None and due_date <= now:
         approval.status = "expired"
         approval.resolved_at = now
         db.commit()

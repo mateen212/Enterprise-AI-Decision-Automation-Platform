@@ -9,9 +9,11 @@ from backend.app.identity.schemas import (
     AuthResponse,
     CurrentUserResponse,
     LoginRequest,
+    PasswordChangeRequest,
     RegisterRequest,
     UserSummary,
 )
+from backend.app.identity.security import hash_password, verify_password
 from backend.app.identity.service import (
     authenticate_user,
     get_user_roles,
@@ -123,3 +125,15 @@ def get_me(
         status=current_user.status,
         roles=roles,
     )
+
+
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(
+    payload: PasswordChangeRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=403, detail="Current password is incorrect")
+    current_user.password_hash = hash_password(payload.new_password)
+    db.commit()
