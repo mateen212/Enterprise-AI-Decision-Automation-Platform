@@ -2,6 +2,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -254,12 +255,20 @@ def predict_purchase_request(
     features = purchase_features(request.payload)
     probabilities = pipeline.predict_proba([features])[0]
     class_index = int(probabilities.argmax())
+    prediction_label = str(pipeline.classes_[class_index])
+    confidence = float(probabilities[class_index])
+    if (
+        prediction_label not in {"low", "elevated"}
+        or not math.isfinite(confidence)
+        or not 0 <= confidence <= 1
+    ):
+        raise ModelArtifactUnavailable("Model produced an invalid prediction")
     prediction = MLPrediction(
         tenant_id=tenant_id,
         request_id=request.id,
         model_id=model.id,
-        prediction=str(pipeline.classes_[class_index]),
-        confidence=float(probabilities[class_index]),
+        prediction=prediction_label,
+        confidence=confidence,
         features_summary=features,
         created_at=datetime.now(timezone.utc),
     )

@@ -11,6 +11,7 @@ from backend.app.llm.service import (
     analyze_purchase_request,
     create_provider,
 )
+from backend.app.llm.provider import LLMProviderError
 from backend.app.ml.service import (
     BusinessRequestNotFound,
     ModelConfigurationError,
@@ -48,6 +49,11 @@ def analyze_purchase(
             request_id,
             provider=create_provider(),
         )
+    except LLMProviderError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="LLM provider is unavailable",
+        ) from error
     except BusinessRequestNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ModelUnavailable as error:

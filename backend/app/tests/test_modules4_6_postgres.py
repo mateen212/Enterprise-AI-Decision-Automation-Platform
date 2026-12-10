@@ -195,6 +195,25 @@ def test_postgres_vector_search_is_tenant_scoped(postgres_context, monkeypatch):
                     embedding=vector,
                 )
             )
+        inactive_document = KnowledgeDocument(
+            tenant_id=tenant_a,
+            title="Inactive policy",
+            version="v1",
+            status="inactive",
+            embedding_model="integration-test",
+        )
+        db.add(inactive_document)
+        db.flush()
+        db.add(
+            KnowledgeChunk(
+                tenant_id=tenant_a,
+                document_id=inactive_document.id,
+                chunk_reference=f"{inactive_document.id.hex}:0",
+                chunk_index=0,
+                content="This inactive policy must not be returned.",
+                embedding=[1.0] + [0.0] * 383,
+            )
+        )
         db.commit()
 
         monkeypatch.setattr(

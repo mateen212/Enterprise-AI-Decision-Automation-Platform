@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pydantic import ValidationError
@@ -12,9 +14,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app.db.base import Base
+from backend.app.db.session import get_db
+from backend.app.identity.dependencies import get_current_tenant_id
 from backend.app.knowledge import service as knowledge_service
 from backend.app.knowledge.service import (
     DocumentProcessingError,
+    KnowledgeSearchUnavailable,
     chunk_text,
     ingest_document,
     parse_document,
@@ -26,6 +31,7 @@ from backend.app.llm.service import (
     analyze_purchase_request,
 )
 from backend.app.api.routes.requests import PurchaseRequestCreate
+from backend.app.main import app
 from backend.app.ml import service as ml_service
 from backend.app.ml.schemas import TrainingExample
 from backend.app.ml.service import (
@@ -290,6 +296,50 @@ def test_missing_model_artifact_cannot_be_activated(
         activate_purchase_model(db_session, tenant_id, candidate.id)
 
 
+def test_model_artifact_cannot_emit_an_approval_label(
+    db_session,
+    monkeypatch,
+    tmp_path,
+):
+    tenant_id, user_id = create_tenant_user(db_session)
+    monkeypatch.setattr(
+        ml_service,
+        "_artifact_path",
+        lambda owner_id, model_id: (
+            tmp_path / str(owner_id) / f"{model_id.hex}.joblib"
+        ),
+    )
+    candidate = train_purchase_model(db_session, tenant_id, training_examples())
+    active = activate_purchase_model(db_session, tenant_id, candidate.id)
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase_request",
+        status="submitted",
+        payload={
+            "title": "Laptop",
+            "description": "Replacement laptop",
+            "amount": 1800,
+            "category": "computer",
+        },
+    )
+    db_session.add(request)
+    db_session.commit()
+
+    class InvalidPipeline:
+        classes_ = ["approved"]
+
+        def predict_proba(self, features):
+            return np.array([[1.0]])
+
+    monkeypatch.setattr(ml_service.joblib, "load", lambda artifact: InvalidPipeline())
+    with pytest.raises(ModelArtifactUnavailable, match="invalid prediction"):
+        predict_purchase_request(db_session, tenant_id, request.id)
+    assert db_session.scalar(select(MLPrediction.id)) is None
+    assert db_session.get(MLModel, active.id).status == "active"
+    assert db_session.get(BusinessRequest, request.id).status == "submitted"
+
+
 class FakeProvider:
     name = "test-provider"
     model_name = "test-model"
@@ -446,3 +496,218 @@ def test_analysis_persists_only_verified_evidence(
             ),
         )
     assert len(db_session.scalars(select(LLMAnalysis)).all()) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["provider", "retrieval", "missing_evidence", "invalid_output"],
+)
+def test_analysis_failures_do_not_persist_analysis(
+    failure,
+    db_session,
+    monkeypatch,
+):
+    tenant_id, user_id = create_tenant_user(db_session)
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase_request",
+        status="submitted",
+        payload={
+            "title": "Laptop",
+            "description": "Replacement laptop",
+            "amount": 1200,
+        },
+    )
+    db_session.add(request)
+    db_session.commit()
+    monkeypatch.setattr(
+        "backend.app.llm.service.predict_purchase_request",
+        lambda db, owner, request_id: (
+            request,
+            SimpleNamespace(
+                id=uuid4(),
+                prediction="elevated",
+                confidence=0.8,
+            ),
+            SimpleNamespace(
+                id=uuid4(),
+                task_type="purchase_risk",
+                version="v1-test",
+            ),
+        ),
+    )
+    chunks = [
+        {
+            "chunk_id": uuid4(),
+            "document_id": uuid4(),
+            "title": "Purchase policy",
+            "version": "v1",
+            "chunk_index": 0,
+            "content": "Purchases require review.",
+            "similarity": 0.9,
+        }
+    ]
+
+    def fail_retrieval(*args, **kwargs):
+        raise KnowledgeSearchUnavailable
+
+    if failure == "retrieval":
+        monkeypatch.setattr(
+            "backend.app.llm.service.retrieve_chunks",
+            fail_retrieval,
+        )
+    else:
+        monkeypatch.setattr(
+            "backend.app.llm.service.retrieve_chunks",
+            lambda *args, **kwargs: (
+                [] if failure == "missing_evidence" else chunks
+            ),
+        )
+
+    class FailingProvider(FakeProvider):
+        def analyze(self, request_data):
+            raise LLMProviderError("provider unavailable")
+
+    if failure == "provider":
+        provider = FailingProvider(None)
+    elif failure == "invalid_output":
+        provider = FakeProvider(
+            {
+                "summary": "Human review is required.",
+                "risk_level": "medium",
+                "policy_alignment": "aligned",
+                "requires_human_review": True,
+                "evidence": [
+                    {
+                        "chunk_id": str(chunks[0]["chunk_id"]),
+                        "quote": "Purchases require review.",
+                        "approved": True,
+                    }
+                ],
+            }
+        )
+    else:
+        provider = FakeProvider(
+            {
+                "summary": "Human review is required.",
+                "risk_level": "medium",
+                "policy_alignment": "aligned",
+                "requires_human_review": True,
+                "evidence": [
+                    {
+                        "chunk_id": str(chunks[0]["chunk_id"]),
+                        "quote": "Purchases require review.",
+                    }
+                ],
+            }
+        )
+    with pytest.raises(AnalysisUnavailable):
+        analyze_purchase_request(db_session, tenant_id, request.id, provider)
+    assert db_session.scalar(select(LLMAnalysis.id)) is None
+    assert db_session.get(BusinessRequest, request.id).status == "submitted"
+
+
+@pytest.mark.parametrize(
+    ("prediction_label", "confidence"),
+    [
+        ("approved", 1.0),
+        ("low", float("nan")),
+        ("elevated", 1.01),
+        ("low", True),
+        ("elevated", None),
+    ],
+)
+def test_analysis_rejects_invalid_prediction_before_retrieval_or_provider(
+    prediction_label,
+    confidence,
+    db_session,
+    monkeypatch,
+):
+    tenant_id, user_id = create_tenant_user(db_session)
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase_request",
+        status="submitted",
+        payload={
+            "title": "Laptop",
+            "description": "Replacement laptop",
+            "amount": 1200,
+        },
+    )
+    db_session.add(request)
+    db_session.commit()
+    monkeypatch.setattr(
+        "backend.app.llm.service.predict_purchase_request",
+        lambda db, owner, request_id: (
+            request,
+            SimpleNamespace(
+                id=uuid4(),
+                prediction=prediction_label,
+                confidence=confidence,
+            ),
+            SimpleNamespace(
+                id=uuid4(),
+                task_type="purchase_risk",
+                version="v1-test",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        "backend.app.llm.service.retrieve_chunks",
+        lambda *args, **kwargs: pytest.fail(
+            "retrieval must not run for invalid prediction"
+        ),
+    )
+    with pytest.raises(AnalysisUnavailable, match="ML prediction is invalid"):
+        analyze_purchase_request(
+            db_session,
+            tenant_id,
+            request.id,
+            FakeProvider(None),
+        )
+    assert db_session.scalar(select(LLMAnalysis.id)) is None
+    assert db_session.get(BusinessRequest, request.id).status == "submitted"
+
+
+def test_provider_configuration_failure_returns_unavailable_without_analysis(
+    db_session,
+    monkeypatch,
+):
+    tenant_id, user_id = create_tenant_user(db_session)
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase_request",
+        status="submitted",
+        payload={
+            "title": "Laptop",
+            "description": "Replacement laptop",
+            "amount": 1200,
+        },
+    )
+    db_session.add(request)
+    db_session.commit()
+
+    def override_db():
+        yield db_session
+
+    def invalid_provider():
+        raise LLMProviderError("invalid endpoint")
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    monkeypatch.setattr(
+        "backend.app.api.routes.analysis.create_provider",
+        invalid_provider,
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                f"/api/v1/analysis/purchase/{request.id}"
+            )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 503
+    assert db_session.scalar(select(LLMAnalysis.id)) is None

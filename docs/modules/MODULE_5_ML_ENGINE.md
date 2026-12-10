@@ -6,6 +6,9 @@
   `DictVectorizer` + `LogisticRegression`.
 - Deterministic stratified 25% holdout evaluation, training-data hash, metrics, generated version,
   and server-owned joblib artifact.
+- Stratification and `class_weight="balanced"` mitigate class imbalance; the observed label
+  distribution is stored with model metadata. These measures do not guarantee representative
+  evaluation or fairness.
 - Candidate models require explicit activation and at least 0.60 holdout accuracy.
 - A tenant/task deployment pointer is updated while holding a lock on the tenant row; its
   `(tenant_id, task_type)` primary key ensures one deployment per task.

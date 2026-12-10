@@ -1,9 +1,10 @@
 import json
+import math
 import re
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -30,11 +31,15 @@ PROMPT_VERSION = "purchase-analysis-v1"
 
 
 class EvidenceCitation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     chunk_id: UUID
     quote: str = Field(min_length=1, max_length=400)
 
 
 class PurchaseAnalysisResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     summary: str = Field(min_length=1, max_length=1000)
     risk_level: Literal["low", "medium", "high", "unknown"]
     policy_alignment: Literal["aligned", "conflict", "unclear"]
@@ -117,6 +122,22 @@ def analyze_purchase_request(
         raise ModelConfigurationError("Only purchase requests are supported")
 
     _, prediction, model = predict_purchase_request(db, tenant_id, request_id)
+    if model.task_type != "purchase_risk" or prediction.prediction not in {
+        "low",
+        "elevated",
+    }:
+        raise AnalysisUnavailable("ML prediction is invalid")
+    try:
+        prediction_confidence = float(prediction.confidence)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise AnalysisUnavailable("ML prediction is invalid") from error
+    if (
+        isinstance(prediction.confidence, bool)
+        or not math.isfinite(prediction_confidence)
+        or not 0 <= prediction_confidence <= 1
+    ):
+        raise AnalysisUnavailable("ML prediction is invalid")
+
     query = " ".join(
         str(request.payload.get(field, ""))
         for field in ("title", "description", "category", "vendor")
