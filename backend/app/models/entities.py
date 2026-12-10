@@ -739,6 +739,11 @@ class MLPrediction(Base):
     __tablename__ = "ml_predictions"
 
     __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "workflow_run_id",
+            name="uq_ml_predictions_tenant_workflow_run",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "request_id"],
             [
@@ -753,6 +758,10 @@ class MLPrediction(Base):
                 "ml_models.tenant_id",
                 "ml_models.id",
             ],
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "workflow_run_id"],
+            ["workflow_runs.tenant_id", "workflow_runs.id"],
         ),
     )
 
@@ -771,6 +780,8 @@ class MLPrediction(Base):
         UUID(as_uuid=True),
         nullable=False,
     )
+
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
     model_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -807,6 +818,11 @@ class LLMAnalysis(Base):
             "id",
             name="uq_llm_analyses_tenant_id",
         ),
+        UniqueConstraint(
+            "tenant_id",
+            "workflow_run_id",
+            name="uq_llm_analyses_tenant_workflow_run",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "request_id"],
             [
@@ -814,6 +830,10 @@ class LLMAnalysis(Base):
                 "business_requests.id",
             ],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "workflow_run_id"],
+            ["workflow_runs.tenant_id", "workflow_runs.id"],
         ),
         Index(
             "ix_llm_analyses_tenant_request_created",
@@ -838,6 +858,8 @@ class LLMAnalysis(Base):
         UUID(as_uuid=True),
         nullable=False,
     )
+
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
     provider_name: Mapped[str] = mapped_column(
         String(80),
@@ -959,6 +981,10 @@ class WorkflowRun(Base):
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
+            ["tenant_id", "created_by"],
+            ["users.tenant_id", "users.id"],
+        ),
+        ForeignKeyConstraint(
             ["tenant_id", "workflow_definition_id"],
             [
                 "workflow_definitions.tenant_id",
@@ -969,6 +995,11 @@ class WorkflowRun(Base):
             "ix_workflow_runs_tenant_status",
             "tenant_id",
             "status",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "idempotency_key",
+            name="uq_workflow_runs_tenant_idempotency",
         ),
     )
 
@@ -1007,6 +1038,9 @@ class WorkflowRun(Base):
         DateTime(timezone=True),
     )
     workflow_definition_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    execution_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     current_step: Mapped[str | None] = mapped_column(String(80))
     failure_reason: Mapped[str | None] = mapped_column(Text)
     metadata_json: Mapped[dict] = mapped_column(
@@ -1014,6 +1048,55 @@ class WorkflowRun(Base):
         JSON_TYPE,
         nullable=False,
         default=dict,
+    )
+
+
+class WorkflowEvent(Base):
+    __tablename__ = "workflow_events"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "workflow_run_id"],
+            ["workflow_runs.tenant_id", "workflow_runs.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "actor_user_id"],
+            ["users.tenant_id", "users.id"],
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "workflow_run_id",
+            "event_sequence",
+            name="uq_workflow_events_run_sequence",
+        ),
+        Index(
+            "ix_workflow_events_tenant_run_created",
+            "tenant_id",
+            "workflow_run_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workflow_run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    event_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    from_state: Mapped[str | None] = mapped_column(String(30))
+    to_state: Mapped[str | None] = mapped_column(String(30))
+    step_key: Mapped[str | None] = mapped_column(String(80))
+    correlation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    event_data: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
     )
 
 
@@ -1074,6 +1157,7 @@ class AgentTask(Base):
         default=dict,
     )
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    execution_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failure_reason: Mapped[str | None] = mapped_column(Text)
@@ -1091,6 +1175,11 @@ class Decision(Base):
             "tenant_id",
             "id",
             name="uq_decisions_tenant_id",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "workflow_run_id",
+            name="uq_decisions_tenant_workflow_run",
         ),
         ForeignKeyConstraint(
             ["tenant_id", "request_id"],
@@ -1159,6 +1248,11 @@ class ApprovalTask(Base):
     __tablename__ = "approval_tasks"
 
     __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "decision_id",
+            name="uq_approval_tasks_tenant_decision",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "request_id"],
             [
@@ -1422,6 +1516,12 @@ class AutomationAction(Base):
     __tablename__ = "automation_actions"
 
     __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "request_id",
+            "action_type",
+            name="uq_automation_actions_tenant_request_action",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "request_id"],
             [

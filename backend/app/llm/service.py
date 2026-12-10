@@ -24,7 +24,12 @@ from backend.app.knowledge.service import (
     KnowledgeSearchUnavailable,
     retrieve_chunks,
 )
-from backend.app.models import BusinessRequest, LLMAnalysis
+from backend.app.models import (
+    BusinessRequest,
+    LLMAnalysis,
+    MLModel,
+    MLPrediction,
+)
 
 
 PROMPT_VERSION = "purchase-analysis-v1"
@@ -109,6 +114,9 @@ def analyze_purchase_request(
     tenant_id: UUID,
     request_id: UUID,
     provider: AnalysisProvider | None = None,
+    prediction_context: tuple[BusinessRequest, MLPrediction, MLModel] | None = None,
+    retrieved_chunks: list[dict] | None = None,
+    workflow_run_id: UUID | None = None,
 ) -> LLMAnalysis:
     request = db.scalar(
         select(BusinessRequest).where(
@@ -121,7 +129,41 @@ def analyze_purchase_request(
     if request.request_type != "purchase_request":
         raise ModelConfigurationError("Only purchase requests are supported")
 
-    _, prediction, model = predict_purchase_request(db, tenant_id, request_id)
+    if workflow_run_id is not None:
+        existing_analysis = db.scalar(
+            select(LLMAnalysis).where(
+                LLMAnalysis.tenant_id == tenant_id,
+                LLMAnalysis.workflow_run_id == workflow_run_id,
+            )
+        )
+        if existing_analysis is not None:
+            return existing_analysis
+
+    if prediction_context is None:
+        if workflow_run_id is None:
+            _, prediction, model = predict_purchase_request(
+                db,
+                tenant_id,
+                request_id,
+            )
+        else:
+            _, prediction, model = predict_purchase_request(
+                db,
+                tenant_id,
+                request_id,
+                workflow_run_id=workflow_run_id,
+            )
+    else:
+        context_request, prediction, model = prediction_context
+        if (
+            context_request.id != request.id
+            or context_request.tenant_id != tenant_id
+            or prediction.tenant_id != tenant_id
+            or prediction.request_id != request.id
+            or model.tenant_id != tenant_id
+            or model.id != prediction.model_id
+        ):
+            raise AnalysisUnavailable("Analysis context is invalid")
     if model.task_type != "purchase_risk" or prediction.prediction not in {
         "low",
         "elevated",
@@ -144,10 +186,13 @@ def analyze_purchase_request(
     ).strip()[:2000]
     if not query:
         raise ModelConfigurationError("Purchase request has no searchable description")
-    try:
-        chunks = retrieve_chunks(db, tenant_id, query, limit=5)
-    except (EmbeddingUnavailable, KnowledgeSearchUnavailable) as error:
-        raise AnalysisUnavailable("Knowledge retrieval is unavailable") from error
+    if retrieved_chunks is None:
+        try:
+            chunks = retrieve_chunks(db, tenant_id, query, limit=5)
+        except (EmbeddingUnavailable, KnowledgeSearchUnavailable) as error:
+            raise AnalysisUnavailable("Knowledge retrieval is unavailable") from error
+    else:
+        chunks = retrieved_chunks
     if not chunks:
         raise AnalysisUnavailable("No tenant knowledge is available for analysis")
 
@@ -192,6 +237,7 @@ def analyze_purchase_request(
         id=uuid4(),
         tenant_id=tenant_id,
         request_id=request.id,
+        workflow_run_id=workflow_run_id,
         provider_name=active_provider.name,
         model_name=active_provider.model_name,
         prompt_version=PROMPT_VERSION,

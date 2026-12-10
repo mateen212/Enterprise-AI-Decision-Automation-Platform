@@ -216,6 +216,7 @@ def predict_purchase_request(
     db: Session,
     tenant_id: UUID,
     request_id: UUID,
+    workflow_run_id: UUID | None = None,
 ) -> tuple[BusinessRequest, MLPrediction, MLModel]:
     request = db.scalar(
         select(BusinessRequest).where(
@@ -227,6 +228,28 @@ def predict_purchase_request(
         raise BusinessRequestNotFound("Business request not found")
     if request.request_type != "purchase_request":
         raise ModelConfigurationError("Only purchase requests are supported")
+    if workflow_run_id is not None:
+        existing_prediction = db.scalar(
+            select(MLPrediction).where(
+                MLPrediction.tenant_id == tenant_id,
+                MLPrediction.workflow_run_id == workflow_run_id,
+            )
+        )
+        if existing_prediction is not None:
+            if existing_prediction.request_id != request.id:
+                raise ModelConfigurationError(
+                    "Workflow prediction is linked to a different request"
+                )
+            existing_model = db.scalar(
+                select(MLModel).where(
+                    MLModel.tenant_id == tenant_id,
+                    MLModel.id == existing_prediction.model_id,
+                    MLModel.task_type == TASK_TYPE,
+                )
+            )
+            if existing_model is None:
+                raise ModelUnavailable("The workflow prediction model is unavailable")
+            return request, existing_prediction, existing_model
     deployment = db.get(MLModelDeployment, (tenant_id, TASK_TYPE))
     if deployment is None:
         raise ModelUnavailable("No active purchase risk model is deployed")
@@ -266,6 +289,7 @@ def predict_purchase_request(
     prediction = MLPrediction(
         tenant_id=tenant_id,
         request_id=request.id,
+        workflow_run_id=workflow_run_id,
         model_id=model.id,
         prediction=prediction_label,
         confidence=confidence,

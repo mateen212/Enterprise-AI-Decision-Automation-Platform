@@ -4,9 +4,11 @@
 
 The shared FastAPI/PostgreSQL platform and Modules 1-3 provide identity, tenant
 context, request storage, data integration, and ETL. Modules 4-6 add knowledge
-retrieval, conventional ML inference, and structured LLM analysis. Module 7
-workflow orchestration, deterministic approval/decision rules, and external
-actions are not implemented here.
+retrieval, conventional ML inference, and structured LLM analysis. Module 7 adds
+tenant-scoped purchase-request workflow orchestration and handoff records.
+Module 8 adds deterministic tenant-policy decisions and human approval records.
+Module 9 adds only a mock purchase-order adapter; no live external action,
+payment, ERP, or financial execution is implemented.
 
 The purchase vertical slice can create a purchase request through
 `POST /api/v1/requests`; the authenticated identity supplies `tenant_id` and

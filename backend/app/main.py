@@ -10,6 +10,9 @@ from backend.app.api.routes.knowledge import router as knowledge_router
 from backend.app.api.routes.ml import router as ml_router
 from backend.app.api.routes.analysis import router as analysis_router
 from backend.app.api.routes.requests import router as requests_router
+from backend.app.api.routes.workflows import router as workflows_router
+from backend.app.api.routes.decisions import router as decisions_router
+from backend.app.api.routes.automation import router as automation_router
 
 
 settings = get_settings()
@@ -29,3 +32,6 @@ app.include_router(knowledge_router)
 app.include_router(ml_router)
 app.include_router(analysis_router)
 app.include_router(requests_router)
+app.include_router(workflows_router)
+app.include_router(decisions_router)
+app.include_router(automation_router)

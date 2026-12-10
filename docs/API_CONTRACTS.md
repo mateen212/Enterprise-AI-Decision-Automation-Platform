@@ -66,3 +66,52 @@ loopback/private or Docker Desktop's `host.docker.internal`. Calls have a
 configurable timeout (`OLLAMA_TIMEOUT_SECONDS`, default 30 seconds). The current
 development machine has no Ollama listener, so live provider completion must be
 verified after Ollama is started and the model is available.
+
+## Purchase workflow orchestration
+
+| Method and path | Access | Contract |
+|---|---|---|
+| `POST /workflows/purchase-requests/{request_id}` | request owner or tenant admin | Starts the tenant-scoped purchase workflow idempotently; repeat starts return the existing run |
+| `GET /workflows` | authenticated tenant user | Lists workflow runs for the caller tenant |
+| `GET /workflows/{workflow_id}` | authenticated tenant user | Gets a tenant-scoped run |
+| `GET /workflows/{workflow_id}/events` | authenticated tenant user | Lists ordered workflow events for the run |
+| `GET /workflows/{workflow_id}/tasks` | authenticated tenant user | Lists workflow task state and attempts |
+| `POST /workflows/{workflow_id}/retry` | run creator or tenant admin | Retries a bounded set of failed advisory steps |
+| `POST /workflows/{workflow_id}/cancel` | run creator or tenant admin | Cancels only before decision handoff |
+
+The workflow validates the purchase, resolves tenant context, invokes ML
+prediction and tenant knowledge retrieval, validates an LLM analysis, and then
+hands off to Module 8. ML, knowledge, and LLM failures are recorded safely;
+workflow code never approves, rejects, or executes a purchase. All resource
+lookups include the authenticated tenant ID. Workflow runs and event history
+are tenant-scoped, and start/retry operations use database-constrained
+idempotency or row locking to prevent duplicate execution.
+
+## Deterministic decisions and approvals
+
+| Method and path | Access | Contract |
+|---|---|---|
+| `PUT /policies/purchase` | tenant admin | Creates or updates the tenant purchase-policy version |
+| `POST /decisions/purchase/{request_id}` | authenticated tenant user | Evaluates a tenant purchase request through the latest active policy |
+| `GET /decisions/{decision_id}` | authenticated tenant user | Retrieves a tenant-scoped decision |
+| `GET /approvals` | authenticated tenant user | Lists tenant-scoped approval tasks |
+| `POST /approvals/{approval_id}/resolve` | admin or approver | Resolves a pending approval; submitters cannot approve themselves |
+
+Purchase-policy rules use tenant-configured `auto_approve_limit`,
+`human_review_above`, `require_human_review_for_elevated_risk`,
+`reject_policy_conflicts`, `approval_due_hours`, and `approval_roles`.
+Missing active policy fails closed to `held`. Invalid stored ML or LLM evidence
+fails closed rather than being silently converted into authorization.
+
+## Mock automation
+
+| Method and path | Access | Contract |
+|---|---|---|
+| `POST /automation/purchase-orders/{request_id}` | tenant admin | Executes one mock purchase-order action after Module 8 authorization |
+| `GET /automation` | authenticated tenant user | Lists tenant-scoped automation actions |
+| `GET /automation/{action_id}` | authenticated tenant user | Retrieves a tenant-scoped action |
+| `POST /automation/purchase-orders/{request_id}/reconcile` | tenant admin | Reconciles a failed mock action without creating a second action |
+
+The mock adapter never calls a live provider and creates no payment or financial
+event. An action requires an approved Module 8 decision or an approved human
+approval task. Repeated execution returns the existing tenant-scoped action.

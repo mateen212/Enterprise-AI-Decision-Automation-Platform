@@ -1,0 +1,387 @@
+from concurrent.futures import ThreadPoolExecutor
+import os
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import MetaData, Table, create_engine, delete, select, func
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.app.automation.mock_purchase_order import (
+    ACTION_TYPE,
+    ActionForbidden,
+    MockPurchaseOrderAdapter,
+    execute_mock_purchase_order,
+    reconcile_mock_purchase_order,
+)
+from backend.app.db.base import Base
+from backend.app.models import (
+    ApprovalTask,
+    AutomationAction,
+    BusinessRequest,
+    Decision,
+    RequestStatus,
+    Tenant,
+    User,
+    WorkflowRun,
+)
+
+
+@pytest.fixture
+def automation_db():
+    engine = create_engine(
+        "sqlite+pysqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = session_factory()
+    try:
+        yield db
+    finally:
+        db.close()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def create_action_context(db, *, decision_outcome="approved"):
+    tenant_id = uuid4()
+    user_id = uuid4()
+    db.add(Tenant(id=tenant_id, name=f"Tenant {tenant_id}", status="active"))
+    db.add(
+        User(
+            id=user_id,
+            tenant_id=tenant_id,
+            email=f"{user_id}@example.test",
+            password_hash="test-only",
+            status="active",
+        )
+    )
+    db.flush()
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase_request",
+        status=(
+            RequestStatus.APPROVED.value
+            if decision_outcome == "approved"
+            else RequestStatus.IN_REVIEW.value
+        ),
+        payload={
+            "title": "Laptop",
+            "description": "Replacement laptop",
+            "amount": 400,
+            "currency": "USD",
+            "vendor": "Example Vendor",
+        },
+    )
+    db.add(request)
+    db.flush()
+    run = WorkflowRun(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        workflow_type="purchase_request",
+        status="ready_for_decision",
+        created_by=user_id,
+        idempotency_key=f"purchase-request:{request.id}",
+        metadata_json={"workflow_version": "1.0"},
+    )
+    db.add(run)
+    db.flush()
+    decision = Decision(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        workflow_run_id=run.id,
+        outcome=decision_outcome,
+        rule_version="v1",
+        explanation="Test decision",
+    )
+    db.add(decision)
+    db.flush()
+    if decision_outcome in {"requires_human_review", "held"}:
+        db.add(
+            ApprovalTask(
+                tenant_id=tenant_id,
+                request_id=request.id,
+                decision_id=decision.id,
+                assigned_to=None,
+                status="pending",
+                comments=None,
+            )
+        )
+    db.commit()
+    return tenant_id, user_id, request, decision
+
+
+def test_mock_purchase_order_is_authorized_and_idempotent(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    action, created = execute_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+        decision_id=decision.id,
+    )
+    repeat, repeat_created = execute_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+        decision_id=decision.id,
+    )
+    assert created is True
+    assert repeat_created is False
+    assert repeat.id == action.id
+    assert action.status == "completed"
+    assert action.result["provider"] == "mock"
+    assert action.result["live_external_action"] is False
+    assert automation_db.scalar(
+        select(AutomationAction.id).where(
+            AutomationAction.tenant_id == tenant_id,
+            AutomationAction.request_id == request.id,
+            AutomationAction.action_type == ACTION_TYPE,
+        )
+    ) == action.id
+
+
+def test_unapproved_and_cross_tenant_actions_fail_closed(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(
+        automation_db,
+        decision_outcome="rejected",
+    )
+    with pytest.raises(ActionForbidden, match="not approved"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
+    from backend.app.automation.mock_purchase_order import ActionNotFound
+
+    with pytest.raises(ActionNotFound, match="not found"):
+        execute_mock_purchase_order(
+            automation_db,
+            uuid4(),
+            request.id,
+            user_id,
+        )
+
+
+def test_human_approval_is_required_before_execution(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(
+        automation_db,
+        decision_outcome="requires_human_review",
+    )
+    with pytest.raises(ActionForbidden, match="human approver"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
+    approval = automation_db.scalar(
+        select(ApprovalTask).where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.decision_id == decision.id,
+        )
+    )
+    approval.status = "approved"
+    automation_db.commit()
+    action, created = execute_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+        decision_id=decision.id,
+    )
+    assert created is True
+    assert action.status == "completed"
+
+
+def test_adapter_failure_is_persisted_and_reconciled(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+
+    class FailingAdapter:
+        def create(self, tenant_id, request):
+            raise RuntimeError("adapter unavailable")
+
+    action, created = execute_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+        decision_id=decision.id,
+        adapter=FailingAdapter(),
+    )
+    assert created is True
+    assert action.status == "failed"
+    assert "error" in action.result
+
+    reconciled = reconcile_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+    )
+    assert reconciled.status == "completed"
+    assert reconciled.result["live_external_action"] is False
+    repeat = reconcile_mock_purchase_order(
+        automation_db,
+        tenant_id,
+        request.id,
+        user_id,
+    )
+    assert repeat.status == "completed"
+    assert repeat.id == action.id
+
+
+@pytest.fixture
+def postgres_automation_db():
+    value = os.environ.get("M3_TEST_DATABASE_URL")
+    if not value:
+        pytest.skip(
+            "M3_TEST_DATABASE_URL must point to an isolated PostgreSQL test database"
+        )
+    parsed = urlparse(value)
+    if (
+        parsed.path.lstrip("/") != "m3_test"
+        or not (parsed.hostname or "").startswith("m3-postgres-test-")
+    ):
+        pytest.fail(
+            "Refusing PostgreSQL test target; it must use the dedicated m3_test "
+            "database and isolated m3-postgres-test hostname"
+        )
+    database_url = value.replace("postgresql+psycopg://", "postgresql://", 1)
+    engine = create_engine(database_url, pool_size=8, max_overflow=8)
+    with engine.connect() as connection:
+        current = connection.exec_driver_sql(
+            "SELECT version_num FROM alembic_version"
+        ).scalar_one()
+    if current != "4a9d7f2b6c13":
+        engine.dispose()
+        pytest.fail("Disposable PostgreSQL database must be at Module 9 head")
+    session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    tenant_ids = []
+    try:
+        yield session_factory, tenant_ids
+    finally:
+        if tenant_ids:
+            with engine.begin() as connection:
+                metadata = MetaData()
+                for table_name in (
+                    "automation_actions",
+                    "approval_tasks",
+                    "decisions",
+                    "workflow_events",
+                    "agent_tasks",
+                    "llm_analyses",
+                    "ml_predictions",
+                    "workflow_runs",
+                    "request_events",
+                    "audit_logs",
+                    "business_requests",
+                    "workflow_definitions",
+                    "policies",
+                    "users",
+                ):
+                    table = Table(table_name, metadata, autoload_with=connection)
+                    connection.execute(
+                        delete(table).where(table.c.tenant_id.in_(tenant_ids))
+                    )
+                connection.execute(delete(Tenant).where(Tenant.id.in_(tenant_ids)))
+        engine.dispose()
+
+
+def create_postgres_action_context(session_factory, cleanup_ids, label):
+    tenant_id = uuid4()
+    user_id = uuid4()
+    with session_factory() as db:
+        db.add(Tenant(id=tenant_id, name=f"{label} {tenant_id}", status="active"))
+        db.add(
+            User(
+                id=user_id,
+                tenant_id=tenant_id,
+                email=f"{user_id}@example.test",
+                password_hash="test-only",
+                status="active",
+            )
+        )
+        db.flush()
+        request = BusinessRequest(
+            tenant_id=tenant_id,
+            submitted_by=user_id,
+            request_type="purchase_request",
+            status="approved",
+            payload={
+                "title": "Laptop",
+                "description": "Replacement laptop",
+                "amount": 400,
+                "currency": "USD",
+            },
+        )
+        db.add(request)
+        db.flush()
+        run = WorkflowRun(
+            tenant_id=tenant_id,
+            request_id=request.id,
+            workflow_type="purchase_request",
+            status="ready_for_decision",
+            created_by=user_id,
+            idempotency_key=f"purchase-request:{request.id}",
+            metadata_json={"workflow_version": "1.0"},
+        )
+        db.add(run)
+        db.flush()
+        decision = Decision(
+            tenant_id=tenant_id,
+            request_id=request.id,
+            workflow_run_id=run.id,
+            outcome="approved",
+            rule_version="v1",
+            explanation="Authorized test purchase",
+        )
+        db.add(decision)
+        db.commit()
+        request_id = request.id
+        decision_id = decision.id
+    cleanup_ids.append(tenant_id)
+    return tenant_id, user_id, request_id, decision_id
+
+
+def test_postgres_concurrent_mock_action_is_single(postgres_automation_db):
+    session_factory, cleanup_ids = postgres_automation_db
+    tenant_id, user_id, request_id, decision_id = (
+        create_postgres_action_context(
+            session_factory,
+            cleanup_ids,
+            "Concurrency",
+        )
+    )
+
+    def execute():
+        with session_factory() as db:
+            action, created = execute_mock_purchase_order(
+                db,
+                tenant_id,
+                request_id,
+                user_id,
+                decision_id=decision_id,
+            )
+            return str(action.id), created
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: execute(), range(2)))
+    assert len({action_id for action_id, _ in results}) == 1
+    assert sum(created for _, created in results) == 1
+    with session_factory() as db:
+        assert db.scalar(
+            select(func.count()).select_from(AutomationAction).where(
+                AutomationAction.tenant_id == tenant_id,
+                AutomationAction.request_id == request_id,
+                AutomationAction.action_type == ACTION_TYPE,
+            )
+        ) == 1

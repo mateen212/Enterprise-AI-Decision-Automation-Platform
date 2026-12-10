@@ -13,6 +13,7 @@ from backend.app.models import (
 )
 from backend.app.models.entities import utcnow
 from backend.app.requests.status import (
+    InvalidRequestStatusTransition,
     ensure_allowed_request_status_transition,
 )
 
@@ -51,6 +52,16 @@ def transition_business_request_status(
 
     if request is None:
         return None
+
+    if next_status in {
+        RequestStatus.APPROVED,
+        RequestStatus.REJECTED,
+        RequestStatus.COMPLETED,
+    }:
+        raise InvalidRequestStatusTransition(
+            "Approved, rejected, and completed states are controlled by "
+            "the Module 8 decision and approval engine"
+        )
 
     ensure_allowed_request_status_transition(
         request.status,

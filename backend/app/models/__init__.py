@@ -24,6 +24,7 @@ from backend.app.models.entities import (
     ImportJob,
     ImportError,
     WorkflowDefinition,
+    WorkflowEvent,
 )
 
 __all__ = [
@@ -52,4 +53,5 @@ __all__ = [
     "ImportJob",
     "ImportError",
     "WorkflowDefinition",
+    "WorkflowEvent",
 ]

@@ -376,7 +376,7 @@ def test_request_status_transitions_are_validated(security_db):
         params={"status_value": RequestStatus.APPROVED.value},
         headers=headers,
     )
-    assert next_valid.status_code == 200
+    assert next_valid.status_code == 409
 
     unknown = client.patch(
         f"/api/v1/requests/{request_id}",
