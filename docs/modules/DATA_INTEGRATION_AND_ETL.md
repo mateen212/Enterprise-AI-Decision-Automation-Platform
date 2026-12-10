@@ -125,8 +125,8 @@ reports.
 PostgreSQL test commands:
 
 ```bash
-docker compose exec api python -m pytest -q backend/app/tests/test_module3_etl.py
-docker compose exec api python -m pytest -q backend/app/tests/test_module3_etl.py -k real_postgres
+docker compose exec api python -m pytest -q backend/app/tests/test_data_ingestion_and_integrations.py
+docker compose exec api python -m pytest -q backend/app/tests/test_data_ingestion_and_integrations.py -k real_postgres
 docker compose exec api python -m pytest -q
 ```
 

@@ -16,7 +16,7 @@
 - Workflow and purchase automation: `backend/app/automation/mock_purchase_order.py`, `backend/app/api/routes/automation.py`, `backend/app/api/routes/workflows.py`
 - Persistence and constraints: `backend/app/models/entities.py`, migration lineage under `backend/migrations/versions/`, including new `9c4b2a1f7e60_module_7_9_bound_authority.py`
 - Existing ML freshness and active-deployment decision checks in `backend/app/decisions/service.py`
-- Regression coverage: `backend/app/tests/test_module7_workflows.py`, `test_module8_decisions.py`, `test_module9_automation.py`, and PostgreSQL fixtures in `test_modules4_6_postgres.py`
+- Regression coverage: `backend/app/tests/test_purchase_request_workflow.py`, `test_decision_and_approval_authorization.py`, `test_mock_purchase_order_automation.py`, and PostgreSQL fixtures in `test_knowledge_ml_llm_postgres.py`
 
 ## 3. Confirmed findings and disposition
 

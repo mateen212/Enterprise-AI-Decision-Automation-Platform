@@ -189,9 +189,9 @@ test failures.
 ## Changed files
 
 - `backend/app/integrations/postgres_connector.py`
-- `backend/app/tests/test_module3_etl.py`
+- `backend/app/tests/test_data_ingestion_and_integrations.py`
 - `backend/migrations/versions/d3e2f1a4c6b8_module_2_schema_recovery_and_identity_backfill.py`
-- `docs/modules/MODULE_3_DATA_INTEGRATION_ETL.md`
+- `docs/modules/DATA_INTEGRATION_AND_ETL.md`
 - `docs/SECURITY_AND_TENANCY.md`
-- `docs/reviews/MODULE_3_REMEDIATION_REPORT.md`
-- `docs/reviews/MODULE_3_FINAL_REMEDIATION_REPORT.md`
+- `docs/reviews/DATA_INGESTION_REMEDIATION_REPORT.md`
+- `docs/reviews/DATA_INGESTION_FINAL_REMEDIATION_REPORT.md`

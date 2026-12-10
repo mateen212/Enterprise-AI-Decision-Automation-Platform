@@ -2,7 +2,7 @@
 
 > Historical status: this report records the pre-recovery findings. The migration-history,
 > legacy identity, and DNS blockers were subsequently addressed and re-tested. See the
-> [final remediation report](./MODULE_3_FINAL_REMEDIATION_REPORT.md) for the current evidence
+> [final remediation report](./DATA_INGESTION_FINAL_REMEDIATION_REPORT.md) for the current evidence
 > and recommendation.
 
 ## Executive result
@@ -50,7 +50,7 @@ source or silently replace an applied revision.
 - `docker compose config --quiet` succeeded.
 - The worktree was not clean; earlier Module 3 remediation edits were present and were
   preserved. This turn adds the changes listed below. The prior
-  `docs/reviews/MODULE_3_FINAL_CODE_REVIEW.md` was left unchanged.
+  `docs/reviews/DATA_INGESTION_FINAL_CODE_REVIEW.md` was left unchanged.
 
 ## Findings and disposition
 
@@ -286,8 +286,8 @@ role may remain in the disposable test database as normal application seed data.
 | Fresh disposable `alembic current` | `c9d14e6a8b30 (head)` |
 | Fresh disposable `alembic heads` | `c9d14e6a8b30 (head)` |
 | Fresh disposable `alembic check` | **Failed** due to missing historical Module 2/workflow/approval schema objects |
-| `python -m pytest -q backend/app/tests/test_module3_etl.py` | 31 passed, 2 warnings |
-| `python -m pytest -q backend/app/tests/test_module3_etl.py -k 'real_postgres or postgres_source_table_cleanup'` | 12 passed, 19 deselected, 2 warnings |
+| `python -m pytest -q backend/app/tests/test_data_ingestion_and_integrations.py` | 31 passed, 2 warnings |
+| `python -m pytest -q backend/app/tests/test_data_ingestion_and_integrations.py -k 'real_postgres or postgres_source_table_cleanup'` | 12 passed, 19 deselected, 2 warnings |
 | Full `python -m pytest -q` | 54 passed, 2 warnings |
 | Persistent DB `alembic current` | `b8d42e1c4f90`; no migration was applied |
 
@@ -335,14 +335,14 @@ Application/configuration:
 - `backend/app/data_ingestion/csv_etl.py`
 - `backend/app/data_ingestion/service.py`
 - `backend/app/models/entities.py`
-- `backend/app/tests/test_module3_etl.py`
+- `backend/app/tests/test_data_ingestion_and_integrations.py`
 
 Migration and documentation:
 
 - `backend/migrations/versions/c9d14e6a8b30_module_3_identity_and_retry.py` (new)
-- `docs/modules/MODULE_3_DATA_INTEGRATION_ETL.md`
+- `docs/modules/DATA_INTEGRATION_AND_ETL.md`
 - `docs/SECURITY_AND_TENANCY.md`
-- `docs/reviews/MODULE_3_REMEDIATION_REPORT.md` (this report)
+- `docs/reviews/DATA_INGESTION_REMEDIATION_REPORT.md` (this report)
 
 No historical migration was changed. The prior
-`docs/reviews/MODULE_3_FINAL_CODE_REVIEW.md` was not modified.
+`docs/reviews/DATA_INGESTION_FINAL_CODE_REVIEW.md` was not modified.

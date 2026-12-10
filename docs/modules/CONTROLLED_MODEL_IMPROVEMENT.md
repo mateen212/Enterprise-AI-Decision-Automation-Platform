@@ -27,6 +27,6 @@ The minimum sample and accuracy gates are technical defaults, not validated busi
 
 ## Verification
 
-`backend/app/tests/test_modules10_12.py` covers tenant-scoped reproducible snapshots, candidate training, independent promotion, activation and drift non-deployment. `test_modules4_6.py` and its PostgreSQL counterpart cover existing training/inference behavior under the promotion gate.
+`backend/app/tests/test_audit_monitoring_and_model_governance.py` covers tenant-scoped reproducible snapshots, candidate training, independent promotion, activation and drift non-deployment. `test_knowledge_ml_llm.py` and its PostgreSQL counterpart cover existing training/inference behavior under the promotion gate.
 
 A previously approved model can be restored by an administrator using the activation endpoint after its artifact and checksum pass validation. The deployment pointer switches transactionally and emits `ml_model_rollback`; historical model/prediction records are retained. This is a manual pointer rollback and is covered by a disposable-PostgreSQL regression test.

@@ -242,8 +242,8 @@ migration graph; review-time source edits did not alter schema or migrations.
 | Category | Executed test | Result |
 |---|---|---|
 | Complete suite | `python -m pytest -q` with `DATABASE_URL` and `M3_TEST_DATABASE_URL` pointed only at the disposable PostgreSQL database | **83 passed, 4 warnings** |
-| Module 4-6 unit tests | `python -m pytest -q backend/app/tests/test_modules4_6.py` | **22 passed, 3 warnings** |
-| Module 4-6 PostgreSQL integration | `python -m pytest -q backend/app/tests/test_modules4_6_postgres.py` | **3 passed, 3 warnings** |
+| Module 4-6 unit tests | `python -m pytest -q backend/app/tests/test_knowledge_ml_llm.py` | **22 passed, 3 warnings** |
+| Module 4-6 PostgreSQL integration | `python -m pytest -q backend/app/tests/test_knowledge_ml_llm_postgres.py` | **3 passed, 3 warnings** |
 | Focused security/cross-tenant subset | Storage path/mode, host restrictions, timeout, citations, provider/retrieval/invalid-output failures, invalid model output, and two PostgreSQL tenant tests | **17 passed, 3 warnings** |
 | Migration checks | Fresh upgrade, existing-schema upgrade with sentinel, `alembic check`, current/head and schema queries | **Passed** |
 | Live Ollama | `curl http://127.0.0.1:11434/api/tags` | **Not run: no listener; connection error 7** |

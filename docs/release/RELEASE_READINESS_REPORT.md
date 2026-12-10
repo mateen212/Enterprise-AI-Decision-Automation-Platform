@@ -16,7 +16,7 @@ This does not establish a complete business lifecycle, production migration comp
 
 | Severity | Finding | Change / evidence | Residual risk |
 |---|---|---|---|
-| High, fixed in application | Tenant members could read tenant-wide decisions/approval records; a request owner could trigger a policy's auto-approval. | Scoped decision/approval reads; admin/evaluator-only policy reads; evaluator role and owner separation-of-duties enforcement; regression tests in `test_module8_decisions.py`. | Application-layer only; no RLS. |
+| High, fixed in application | Tenant members could read tenant-wide decisions/approval records; a request owner could trigger a policy's auto-approval. | Scoped decision/approval reads; admin/evaluator-only policy reads; evaluator role and owner separation-of-duties enforcement; regression tests in `test_decision_and_approval_authorization.py`. | Application-layer only; no RLS. |
 | High, mitigated | Request-scoped workflow, analysis, attachment, and ML access lacked consistent object checks. | Added owner/role authorization helper and API checks; full suite passed. | Complete adversarial matrix across every data family remains incomplete. |
 | High, open | No database-level tenant boundary. | ADR-009 documents deferral and acceptance plan. | Any omitted predicate, compromised app credential, or privileged operator can cross tenant rows. |
 | Medium, open | Audit records lack independent immutable export/retention; DB-privileged operators can alter same-database records. | Application update/delete hooks and migration trigger exist. | No independent WORM/export evidence or recovery exercise. |

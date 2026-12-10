@@ -39,7 +39,7 @@ main
  backend/app/main.py                                |   6 +-
  backend/app/models/__init__.py                     |   6 +
  backend/app/models/entities.py                     | 232 +++++++
- backend/app/tests/test_module3_etl.py              | 764 +++++++++++++++++++++
+ backend/app/tests/test_data_ingestion_and_integrations.py              | 764 +++++++++++++++++++++
  .../7f4c2a9d1e20_existing_module_2_revision.py     |  22 +
  .../versions/a31f7c4d9e62_module_3_etl.py          | 128 ++++
  .../b8d42e1c4f90_module_3_import_fingerprint.py    |  44 ++
@@ -47,7 +47,7 @@ main
  data/sample/purchase_requests.csv                  |   3 +
  docker-compose.yml                                |   2 +
  docs/SECURITY_AND_TENANCY.md                       |   9 +-
- docs/modules/MODULE_3_DATA_INTEGRATION_ETL.md      | 110 +++
+ docs/modules/DATA_INTEGRATION_AND_ETL.md      | 110 +++
  19 files changed, 2719 insertions(+), 3 deletions(-)
 ```
 
@@ -100,7 +100,7 @@ Date:       Thu Dec 10 01:58:52 2026 +0500
  backend/app/main.py                                |   6 +-
  backend/app/models/__init__.py                     |   6 +
  backend/app/models/entities.py                     | 232 +++++++
- backend/app/tests/test_module3_etl.py              | 764 +++++++++++++++++++++
+ backend/app/tests/test_data_ingestion_and_integrations.py              | 764 +++++++++++++++++++++
  .../7f4c2a9d1e20_existing_module_2_revision.py     |  22 +
  .../versions/a31f7c4d9e62_module_3_etl.py          | 128 ++++
  .../b8d42e1c4f90_module_3_import_fingerprint.py    |  44 ++
@@ -108,7 +108,7 @@ Date:       Thu Dec 10 01:58:52 2026 +0500
  data/sample/purchase_requests.csv                  |   3 +
  docker-compose.yml                                |   2 +
  docs/SECURITY_AND_TENANCY.md                       |   9 +-
- docs/modules/MODULE_3_DATA_INTEGRATION_ETL.md      | 110 +++
+ docs/modules/DATA_INTEGRATION_AND_ETL.md      | 110 +++
  19 files changed, 2719 insertions(+), 3 deletions(-)
 ```
 
@@ -1010,8 +1010,8 @@ when `DATABASE_URL` is present and points at the Docker PostgreSQL service; othe
 `pytest.skip`. This read-only export did not execute tests or connect to a database. In the
 preceding implementation session, actual outputs recorded were:
 
-- `docker compose exec api python -m pytest -q backend/app/tests/test_module3_etl.py`: 14 passed.
-- `docker compose exec api python -m pytest -q backend/app/tests/test_module3_etl.py -k 'real_postgres or tenant_scoped_import_uniqueness or postgres_connection_timeout'`: 6 passed, 8 deselected.
+- `docker compose exec api python -m pytest -q backend/app/tests/test_data_ingestion_and_integrations.py`: 14 passed.
+- `docker compose exec api python -m pytest -q backend/app/tests/test_data_ingestion_and_integrations.py -k 'real_postgres or tenant_scoped_import_uniqueness or postgres_connection_timeout'`: 6 passed, 8 deselected.
 - `docker compose exec api python -m pytest -q`: 37 passed.
 
 Those prior outputs establish execution, not correctness of test names or coverage. The detailed
@@ -1028,7 +1028,7 @@ code review below finds gaps despite those passing counts.
 
 ### Complete source: `test_real_postgres_extraction_and_loading`
 
-`backend/app/tests/test_module3_etl.py:282-412`
+`backend/app/tests/test_data_ingestion_and_integrations.py:282-412`
 
 ```python
 def test_real_postgres_extraction_and_loading(monkeypatch):
@@ -1164,7 +1164,7 @@ def test_real_postgres_extraction_and_loading(monkeypatch):
 
 ### Complete source: `test_real_postgres_tenant_isolation_and_cross_tenant_access`
 
-`backend/app/tests/test_module3_etl.py:413-520`
+`backend/app/tests/test_data_ingestion_and_integrations.py:413-520`
 
 ```python
 def test_real_postgres_tenant_isolation_and_cross_tenant_access(monkeypatch):
@@ -1277,7 +1277,7 @@ def test_real_postgres_tenant_isolation_and_cross_tenant_access(monkeypatch):
 
 ### Complete source: `test_real_postgres_tenant_scoped_import_uniqueness_and_rollback`
 
-`backend/app/tests/test_module3_etl.py:521-584`
+`backend/app/tests/test_data_ingestion_and_integrations.py:521-584`
 
 ```python
 def test_real_postgres_tenant_scoped_import_uniqueness_and_rollback():
@@ -1346,7 +1346,7 @@ def test_real_postgres_tenant_scoped_import_uniqueness_and_rollback():
 
 ### Complete source: `test_real_postgres_partial_load_invalid_duplicate_and_retry`
 
-`backend/app/tests/test_module3_etl.py:585-660`
+`backend/app/tests/test_data_ingestion_and_integrations.py:585-660`
 
 ```python
 def test_real_postgres_partial_load_invalid_duplicate_and_retry():
@@ -1427,7 +1427,7 @@ def test_real_postgres_partial_load_invalid_duplicate_and_retry():
 
 ### Complete source: `test_postgres_connection_timeout_and_loopback_restriction`
 
-`backend/app/tests/test_module3_etl.py:661-679`
+`backend/app/tests/test_data_ingestion_and_integrations.py:661-679`
 
 ```python
 def test_postgres_connection_timeout_and_loopback_restriction():
@@ -1455,7 +1455,7 @@ measure connection timeout.
 
 ### Complete source: `test_real_postgres_loading_failure_rolls_back`
 
-`backend/app/tests/test_module3_etl.py:680-end`
+`backend/app/tests/test_data_ingestion_and_integrations.py:680-end`
 
 ```python
 def test_real_postgres_loading_failure_rolls_back():
@@ -1562,7 +1562,7 @@ def test_real_postgres_loading_failure_rolls_back():
 
 ## 6. Documentation review
 
-### `docs/modules/MODULE_3_DATA_INTEGRATION_ETL.md`
+### `docs/modules/DATA_INTEGRATION_AND_ETL.md`
 
 The document accurately describes the synchronous pipeline, partial-load policy, uniqueness
 index, retry requiring a new CSV, lifecycle, tenant scoping, and private-host configuration in

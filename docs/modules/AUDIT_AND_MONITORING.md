@@ -18,7 +18,7 @@ Metrics are process-local and reset on restart; they are not a Prometheus export
 
 ## Verification
 
-`backend/app/tests/test_modules10_12.py` covers redaction, bounded metric labels, tenant filtering, role denial, audit immutability, and timeline joins. Tests must use a disposable PostgreSQL database at the current migration head.
+`backend/app/tests/test_audit_monitoring_and_model_governance.py` covers redaction, bounded metric labels, tenant filtering, role denial, audit immutability, and timeline joins. Tests must use a disposable PostgreSQL database at the current migration head.
 
 ## Example synthetic timeline
 

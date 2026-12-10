@@ -37,6 +37,7 @@ The stages are separate API calls, not one cross-provider transaction. See `docs
 - `frontend/` — static dashboard
 - `docs/architecture/`, `docs/decisions/`, `docs/modules/` — architecture, ADRs, and module guides
 - `docs/release/` — release-hardening audit and verification reports
+- `docs/REPOSITORY_STRUCTURE.md`, `docs/DEVELOPMENT_VS_PRODUCTION.md` — repository layout and runtime boundaries
 - `docker-compose.yml` — local development services
 - `backend/Dockerfile.production` and `docker-compose.production.yml` — hardened container configuration for controlled evaluation
 
@@ -82,3 +83,7 @@ Tenant registration is disabled by default. No default website credentials are i
 ## License
 
 No license is declared in this repository. Do not assume that public visibility grants permission to reuse or redistribute it.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [repository structure](docs/REPOSITORY_STRUCTURE.md), and [file naming standard](docs/FILE_NAMING_STANDARD.md) before adding or moving files.

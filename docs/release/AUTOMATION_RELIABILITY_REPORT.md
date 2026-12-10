@@ -6,7 +6,7 @@
 
 Module 9 executes a mock purchase-order action only. The executor reloads an active tenant and user, requires the current admin role, revalidates decision authority and request payload binding, persists a stable action key and authorization snapshot, and enforces both idempotency-key and request/action uniqueness. See [mock executor](../../backend/app/automation/mock_purchase_order.py#L231).
 
-Success/failure, audit events, request events, duplicate requests, changed payloads, and reconciliation behavior are exercised by the automation tests in `backend/app/tests/test_module9_automation.py`. No real ERP/finance provider is connected.
+Success/failure, audit events, request events, duplicate requests, changed payloads, and reconciliation behavior are exercised by the automation tests in `backend/app/tests/test_mock_purchase_order_automation.py`. No real ERP/finance provider is connected.
 
 ## Reliability limitation
 
