@@ -240,8 +240,7 @@ def execute_mock_purchase_order(
     )
     if caller is None or tenant is None:
         raise ActionForbidden("Caller or tenant is inactive")
-    if actor_roles is None:
-        actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
     if "admin" not in actor_roles:
         raise ActionForbidden("Tenant admin role is required")
     request, decision = _authorized_decision(
@@ -442,8 +441,7 @@ def reconcile_mock_purchase_order(
     )
     if caller is None or tenant is None:
         raise ActionForbidden("Caller or tenant is inactive")
-    if actor_roles is None:
-        actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
+    actor_roles = set(get_user_roles(db, actor_user_id, tenant_id))
     if "admin" not in actor_roles:
         raise ActionForbidden("Tenant admin role is required")
     action = db.scalar(

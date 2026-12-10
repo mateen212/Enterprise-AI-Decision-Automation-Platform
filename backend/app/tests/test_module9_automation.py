@@ -301,6 +301,34 @@ def test_human_approval_is_required_before_execution(automation_db):
     assert action.status == "completed"
 
 
+def test_direct_service_rejects_inactive_user_or_tenant(automation_db):
+    tenant_id, user_id, request, decision = create_action_context(automation_db)
+    user = automation_db.get(User, user_id)
+    user.status = "disabled"
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="inactive"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
+
+    user.status = "active"
+    tenant = automation_db.get(Tenant, tenant_id)
+    tenant.status = "disabled"
+    automation_db.commit()
+    with pytest.raises(ActionForbidden, match="inactive"):
+        execute_mock_purchase_order(
+            automation_db,
+            tenant_id,
+            request.id,
+            user_id,
+            decision_id=decision.id,
+        )
+
+
 def test_direct_service_rejects_actor_without_admin_role(automation_db):
     tenant_id, user_id, request, decision = create_action_context(automation_db)
     automation_db.execute(
@@ -473,7 +501,7 @@ def postgres_automation_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "6f7a8b9c0d11":
+    if current != "7a8b9c0d1e22":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be at Module 9 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)

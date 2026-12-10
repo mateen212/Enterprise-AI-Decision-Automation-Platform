@@ -79,7 +79,7 @@ def postgres_workflow_db(monkeypatch):
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "6f7a8b9c0d11":
+    if current != "7a8b9c0d1e22":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be migrated to Module 7 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -316,6 +316,20 @@ def test_cancellation_only_applies_before_handoff(workflow_db):
     assert cancelled.status == "cancelled"
     with pytest.raises(WorkflowConflict, match="cancelled"):
         cancel_purchase_workflow(workflow_db, tenant_id, run.id, user_id)
+
+
+def test_direct_workflow_start_rejects_inactive_actor(workflow_db):
+    tenant_id, user_id, request = create_purchase_request(workflow_db)
+    user = workflow_db.get(User, user_id)
+    user.status = "disabled"
+    workflow_db.commit()
+    with pytest.raises(workflow_service.WorkflowForbidden, match="inactive"):
+        start_purchase_workflow(
+            workflow_db,
+            tenant_id,
+            request.id,
+            user_id,
+        )
 
 
 def test_workflow_retrieval_is_tenant_scoped(workflow_db):

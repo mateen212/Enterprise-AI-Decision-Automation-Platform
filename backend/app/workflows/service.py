@@ -28,6 +28,7 @@ from backend.app.ml.service import (
     ModelUnavailable,
     predict_purchase_request,
 )
+from backend.app.identity.service import get_user_roles
 from backend.app.models import (
     AgentTask,
     AuditLog,
@@ -38,6 +39,8 @@ from backend.app.models import (
     MLPrediction,
     Policy,
     RequestEvent,
+    Tenant,
+    User,
     WorkflowDefinition,
     WorkflowEvent,
     WorkflowRun,
@@ -105,6 +108,31 @@ class StepOutcome:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _verify_active_actor(
+    db: Session,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+) -> tuple[User, set[str]]:
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.id == tenant_id,
+            Tenant.status == "active",
+        )
+    )
+    if tenant is None:
+        raise WorkflowForbidden("Tenant is inactive")
+    actor = db.scalar(
+        select(User).where(
+            User.tenant_id == tenant_id,
+            User.id == actor_user_id,
+            User.status == "active",
+        )
+    )
+    if actor is None:
+        raise WorkflowForbidden("Actor is inactive or outside the tenant")
+    return actor, set(get_user_roles(db, actor.id, tenant_id))
 
 
 def _transition(run: WorkflowRun, next_status: str) -> str:
@@ -233,6 +261,8 @@ def create_purchase_workflow(
     *,
     is_admin: bool = False,
 ) -> tuple[WorkflowRun, bool]:
+    _, actor_roles = _verify_active_actor(db, tenant_id, actor_user_id)
+    is_admin = "admin" in actor_roles
     request = db.scalar(
         select(BusinessRequest)
         .where(
@@ -724,6 +754,9 @@ def execute_purchase_workflow(
     actor_user_id: UUID | None = None,
     provider=None,
 ) -> WorkflowRun:
+    if actor_user_id is None:
+        raise WorkflowForbidden("An authenticated actor is required")
+    _, actor_roles = _verify_active_actor(db, tenant_id, actor_user_id)
     correlation_id = uuid4()
     run = db.scalar(
         select(WorkflowRun)
@@ -735,6 +768,8 @@ def execute_purchase_workflow(
     )
     if run is None:
         raise WorkflowNotFound("Workflow run not found")
+    if run.created_by != actor_user_id and "admin" not in actor_roles:
+        raise WorkflowForbidden("Only the run creator or tenant admin may execute")
     if run.status in {"ready_for_decision", "cancelled"}:
         return run
     if run.status == "running":
@@ -999,6 +1034,7 @@ def retry_purchase_workflow(
     *,
     provider=None,
 ) -> WorkflowRun:
+    _, actor_roles = _verify_active_actor(db, tenant_id, actor_user_id)
     run = db.scalar(
         select(WorkflowRun)
         .where(
@@ -1009,6 +1045,8 @@ def retry_purchase_workflow(
     )
     if run is None:
         raise WorkflowNotFound("Workflow run not found")
+    if run.created_by != actor_user_id and "admin" not in actor_roles:
+        raise WorkflowForbidden("Only the run creator or tenant admin may retry")
     if run.status not in {"review_required", "failed"}:
         raise WorkflowConflict("Only failed or review-required workflows can be retried")
     failed_task = db.scalar(
@@ -1057,6 +1095,7 @@ def cancel_purchase_workflow(
     run_id: UUID,
     actor_user_id: UUID,
 ) -> WorkflowRun:
+    _, actor_roles = _verify_active_actor(db, tenant_id, actor_user_id)
     run = db.scalar(
         select(WorkflowRun)
         .where(
@@ -1067,6 +1106,8 @@ def cancel_purchase_workflow(
     )
     if run is None:
         raise WorkflowNotFound("Workflow run not found")
+    if run.created_by != actor_user_id and "admin" not in actor_roles:
+        raise WorkflowForbidden("Only the run creator or tenant admin may cancel")
     active_task = db.scalar(
         select(AgentTask.id).where(
             AgentTask.tenant_id == tenant_id,

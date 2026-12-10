@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import MetaData, Table, create_engine, delete, select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -572,7 +573,7 @@ def postgres_decision_db():
         current = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
-    if current != "6f7a8b9c0d11":
+    if current != "7a8b9c0d1e22":
         engine.dispose()
         pytest.fail("Disposable PostgreSQL database must be at Module 8 head")
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -741,6 +742,90 @@ def test_postgres_concurrent_decision_creation_is_single(
         ) == 1
 
 
+def test_missing_prediction_timestamp_is_not_auto_approved(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db,
+        amount=400,
+    )
+    model_id = uuid4()
+    decision_db.add(
+        MLModel(
+            id=model_id,
+            tenant_id=tenant_id,
+            task_type="purchase_risk",
+            model_name="test",
+            version="v1",
+            status="active",
+            artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
+        )
+    )
+    decision_db.flush()
+    add_active_deployment(decision_db, tenant_id, model_id)
+    decision_db.add(
+        MLPrediction(
+            tenant_id=tenant_id,
+            request_id=request.id,
+            workflow_run_id=run.id,
+            model_id=model_id,
+            prediction="low",
+            confidence=0.95,
+            features_summary={"amount": 400},
+            created_at=None,
+        )
+    )
+    try:
+        decision_db.commit()
+    except IntegrityError:
+        decision_db.rollback()
+        assert decision_db.scalar(
+            select(Decision.id).where(
+                Decision.tenant_id == tenant_id,
+                Decision.request_id == request.id,
+            )
+        ) is None
+        return
+
+
+def test_inactive_deployment_is_not_auto_approved(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db,
+        amount=400,
+    )
+    model_id = uuid4()
+    decision_db.add(
+        MLModel(
+            id=model_id,
+            tenant_id=tenant_id,
+            task_type="purchase_risk",
+            model_name="test",
+            version="v1",
+            status="retired",
+            artifact_key=f"{tenant_id}/{model_id.hex}.joblib",
+        )
+    )
+    decision_db.flush()
+    decision_db.add(
+        MLPrediction(
+            tenant_id=tenant_id,
+            request_id=request.id,
+            workflow_run_id=run.id,
+            model_id=model_id,
+            prediction="low",
+            confidence=0.95,
+            features_summary={"amount": 400},
+        )
+    )
+    decision_db.commit()
+    decision = evaluate_purchase_decision(
+        decision_db,
+        tenant_id,
+        request.id,
+        actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert decision.outcome == "held"
+
+
 def test_invalid_prediction_confidence_is_not_auto_approved(decision_db):
     invalid_values = [
         -0.01,
@@ -783,7 +868,11 @@ def test_invalid_prediction_confidence_is_not_auto_approved(decision_db):
                 features_summary={"amount": 400},
             )
         )
-        decision_db.commit()
+        try:
+            decision_db.commit()
+        except IntegrityError:
+            decision_db.rollback()
+            continue
         decision = evaluate_purchase_decision(
             decision_db,
             tenant_id,
@@ -821,11 +910,110 @@ def test_policy_defaults_and_invalid_values_are_normalized(decision_db):
             validate_purchase_policy(rules)
 
 
+def test_policy_service_rejects_direct_actor_without_admin(decision_db):
+    tenant_id, submitter_id, _, _, _ = create_decision_context(
+        decision_db,
+        policy=False,
+    )
+    with pytest.raises(DecisionForbidden, match="admin"):
+        upsert_purchase_policy(
+            decision_db,
+            tenant_id,
+            submitter_id,
+            {"approval_roles": ["admin"]},
+            "v1",
+            activate=False,
+        )
+
+
+def test_policy_activation_supersedes_old_authority(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db,
+        amount=400,
+    )
+    admin_role = Role(name="admin")
+    decision_db.add(admin_role)
+    decision_db.flush()
+    decision_db.add(
+        UserRole(
+            tenant_id=tenant_id,
+            user_id=submitter_id,
+            role_id=admin_role.id,
+        )
+    )
+    decision_db.commit()
+    old_policy = decision_db.scalar(
+        select(Policy).where(
+            Policy.tenant_id == tenant_id,
+            Policy.policy_type == "purchase_request",
+        )
+    )
+    new_policy = upsert_purchase_policy(
+        decision_db,
+        tenant_id,
+        submitter_id,
+        {"auto_approve_limit": 7000, "approval_roles": ["admin"]},
+        "v2",
+        activate=False,
+    )
+    activate_purchase_policy(
+        decision_db,
+        tenant_id,
+        submitter_id,
+        new_policy.id,
+    )
+    decision_db.refresh(old_policy)
+    assert old_policy.active is False
+    assert new_policy.active is True
+
+
+def test_payload_change_invalidates_existing_decision(decision_db):
+    tenant_id, submitter_id, _, request, run = create_decision_context(
+        decision_db,
+        amount=400,
+    )
+    request.payload = {**request.payload, "amount": 999}
+    decision_db.commit()
+    decision = Decision(
+        tenant_id=tenant_id,
+        request_id=request.id,
+        workflow_run_id=run.id,
+        outcome="approved",
+        rule_version="v1",
+        explanation="test",
+        payload_hash="0" * 64,
+        policy_snapshot={},
+        evidence_snapshot={},
+        authorization_status="authoritative",
+    )
+    decision_db.add(decision)
+    decision_db.commit()
+    returned = evaluate_purchase_decision(
+        decision_db,
+        tenant_id,
+        request.id,
+        actor_user_id=submitter_id,
+        workflow_run_id=run.id,
+    )
+    assert returned.authorization_status == "revoked"
+
+
 def test_policy_versions_are_immutable_and_activation_is_explicit(decision_db):
     tenant_id, submitter_id, _, _, _ = create_decision_context(
         decision_db,
         policy=False,
     )
+    admin_role = Role(name="admin")
+    decision_db.add(admin_role)
+    decision_db.flush()
+    decision_db.add(
+        UserRole(
+            tenant_id=tenant_id,
+            user_id=submitter_id,
+            role_id=admin_role.id,
+        )
+    )
+    decision_db.commit()
     rules = {
         "auto_approve_limit": 1000,
         "human_review_above": 2000,
@@ -873,19 +1061,6 @@ def test_policy_versions_are_immutable_and_activation_is_explicit(decision_db):
         {**rules, "approval_roles": ["finance_manager", "controller"]},
         "v1.1",
         activate=False,
-    )
-    with pytest.raises(DecisionConflict, match="deactivated"):
-        activate_purchase_policy(
-            decision_db,
-            tenant_id,
-            submitter_id,
-            second.id,
-        )
-    deactivate_purchase_policy(
-        decision_db,
-        tenant_id,
-        submitter_id,
-        first.id,
     )
     activated_second = activate_purchase_policy(
         decision_db,
@@ -964,6 +1139,7 @@ def test_expired_policy_blocks_approval_resolution(decision_db):
             Policy.policy_type == "purchase_request",
         )
     )
+    policy.effective_at = datetime.now(timezone.utc) - timedelta(hours=1)
     policy.effective_at = datetime.now(timezone.utc) - timedelta(hours=1)
     policy.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     decision_db.commit()

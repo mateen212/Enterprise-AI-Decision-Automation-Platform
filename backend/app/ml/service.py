@@ -240,6 +240,10 @@ def predict_purchase_request(
                 raise ModelConfigurationError(
                     "Workflow prediction is linked to a different request"
                 )
+            if existing_prediction.created_at is None:
+                raise ModelConfigurationError(
+                    "Stored prediction has no timestamp"
+                )
             existing_model = db.scalar(
                 select(MLModel).where(
                     MLModel.tenant_id == tenant_id,
@@ -249,6 +253,15 @@ def predict_purchase_request(
             )
             if existing_model is None:
                 raise ModelUnavailable("The workflow prediction model is unavailable")
+            deployment = db.get(MLModelDeployment, (tenant_id, TASK_TYPE))
+            if (
+                deployment is None
+                or deployment.model_id != existing_prediction.model_id
+                or existing_model.status != "active"
+            ):
+                raise ModelUnavailable(
+                    "The workflow prediction model is not actively deployed"
+                )
             return request, existing_prediction, existing_model
     deployment = db.get(MLModelDeployment, (tenant_id, TASK_TYPE))
     if deployment is None:

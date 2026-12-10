@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKeyConstraint,
@@ -446,6 +447,10 @@ class Policy(Base):
     __tablename__ = "policies"
 
     __table_args__ = (
+        CheckConstraint(
+            "(expires_at IS NULL OR expires_at > effective_at)",
+            name="ck_policies_effective_expiry",
+        ),
         UniqueConstraint(
             "tenant_id",
             "policy_type",
@@ -755,6 +760,10 @@ class MLPrediction(Base):
     __tablename__ = "ml_predictions"
 
     __table_args__ = (
+        CheckConstraint(
+            "(confidence IS NULL OR (confidence >= 0 AND confidence <= 1))",
+            name="ck_ml_predictions_confidence",
+        ),
         UniqueConstraint(
             "tenant_id",
             "workflow_run_id",
@@ -1188,6 +1197,14 @@ class Decision(Base):
     __tablename__ = "decisions"
 
     __table_args__ = (
+        CheckConstraint(
+            "authorization_status IN ('authoritative','superseded','revoked')",
+            name="ck_decisions_authorization_status",
+        ),
+        CheckConstraint(
+            "(payload_hash IS NULL OR length(payload_hash) = 64)",
+            name="ck_decisions_payload_hash",
+        ),
         UniqueConstraint(
             "tenant_id",
             "id",
@@ -1285,6 +1302,14 @@ class ApprovalTask(Base):
     __tablename__ = "approval_tasks"
 
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','assigned','escalated','approved','rejected','expired','cancelled')",
+            name="ck_approval_tasks_status",
+        ),
+        CheckConstraint(
+            "(payload_hash IS NULL OR length(payload_hash) = 64)",
+            name="ck_approval_tasks_payload_hash",
+        ),
         UniqueConstraint(
             "tenant_id",
             "decision_id",
@@ -1557,6 +1582,14 @@ class AutomationAction(Base):
     __tablename__ = "automation_actions"
 
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','completed','failed','uncertain','cancelled')",
+            name="ck_automation_actions_status",
+        ),
+        CheckConstraint(
+            "(payload_hash IS NULL OR length(payload_hash) = 64)",
+            name="ck_automation_actions_payload_hash",
+        ),
         Index(
             "ix_automation_actions_tenant_request_action",
             "tenant_id",
