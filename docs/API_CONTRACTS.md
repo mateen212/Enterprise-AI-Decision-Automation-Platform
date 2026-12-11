@@ -36,6 +36,7 @@ three-letter currency, and serialized payload size are validated.
 | Method and path | Access | Contract |
 |---|---|---|
 | `POST /ml/purchase-risk/models/train` | tenant admin | JSON `{"examples":[{"features":{"amount":1200,"category":"computer"},"label":"elevated"}, ...]}`; requires 8-10,000 examples and both labels |
+| `POST /ml/purchase-risk/models/bootstrap` | tenant admin, local development only | Accepts at least 40 validated examples (at least 20 per label), stores a hashed `synthetic_demo` snapshot, trains a candidate, and creates a separate promotion review; it never activates a model |
 | `POST /ml/purchase-risk/models/{model_id}/activate` | tenant admin | Activates a candidate if holdout accuracy is at least 0.60 |
 | `GET /ml/purchase-risk/models` | authenticated tenant user | Lists only the caller tenant's model metadata and evaluation metrics |
 | `POST /ml/purchase-risk/requests/{request_id}/predict` | authenticated tenant user | Predicts a stored `purchase_request`; persists prediction and model version |
@@ -46,11 +47,19 @@ request submission/inference does not train a model. Missing deployment returns
 `503`; unsupported request types/features return `422`. A prediction response
 includes `decision_authority: "advisory_only"`.
 
+The synthetic bootstrap endpoint is denied unless `ENVIRONMENT=development`
+and refuses to run when an active purchase-risk deployment already exists. Its
+held-out evaluation is synthetic-only and does not establish real-world model
+quality. A distinct model approver must resolve the promotion record; an
+administrator separately activates an approved candidate. The legacy training
+route above does not create a promotion review and is not a substitute.
+
 ## LLM analysis
 
 | Method and path | Access | Contract |
 |---|---|---|
 | `POST /analysis/purchase/{request_id}` | authenticated tenant user | Uses the stored purchase request, active ML signal, and up to five tenant knowledge passages; persists validated structured analysis |
+| `GET /analysis/status` | authenticated tenant user | Checks local Ollama reachability and configured model presence; returns sanitized status without endpoint details |
 | `GET /analysis/{analysis_id}` | authenticated tenant user | Retrieves an analysis only when it belongs to the caller tenant |
 
 Analysis output includes summary, risk level, policy alignment, a human-review

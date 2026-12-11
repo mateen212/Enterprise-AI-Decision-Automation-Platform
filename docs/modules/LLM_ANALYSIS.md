@@ -9,6 +9,8 @@
   to five tenant-scoped vector search results.
 - Every returned citation must reference a retrieved chunk and contain an exact source quote.
 - Analyses are stored with tenant/request IDs, provider/model, prompt version, and result.
+- Authenticated clients can check `/api/v1/analysis/status`; it reports sanitized local Ollama
+  availability and configured-model presence without exposing the endpoint URL.
 - Provider calls have a timeout, do not use environment proxies, and are limited to local/private
   configured endpoints. The only configured provider is Ollama.
 

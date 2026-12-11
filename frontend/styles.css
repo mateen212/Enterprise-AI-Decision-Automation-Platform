@@ -156,6 +156,10 @@ tbody tr:hover { background: #fbfcff; }
 .list-stack { display: grid; gap: 10px; }
 .list-row { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 13px 0; border-bottom: 1px solid #edf0f5; }
 .list-row:last-child { border-bottom: 0; }
+.workflow-stage-list { display: flex; gap: 7px; overflow-x: auto; margin: 14px 0; padding-bottom: 8px; }
+.workflow-stage-list span { flex: 0 0 auto; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-soft); background: var(--canvas); font-size: 12px; }
+.evidence-card { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.evidence-card p { margin: 7px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .list-row-main { min-width: 0; }
 .list-row-title { color: var(--ink); font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .list-row-meta { margin-top: 3px; color: var(--ink-faint); font-size: 11px; }

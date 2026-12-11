@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import joblib
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
+from sklearn.model_selection import train_test_split
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -108,6 +109,7 @@ def prepare_dataset(db: Session, tenant_id: UUID, actor_id: UUID) -> ModelDatase
         snapshot_json=split,
     )
     db.add(dataset)
+    db.flush()
     append_audit_event(
         db,
         tenant_id=tenant_id,
@@ -128,6 +130,96 @@ def prepare_dataset(db: Session, tenant_id: UUID, actor_id: UUID) -> ModelDatase
     db.commit()
     db.refresh(dataset)
     return dataset
+
+
+def create_synthetic_bootstrap_candidate(
+    db: Session,
+    tenant_id: UUID,
+    actor_id: UUID,
+    examples: list[dict],
+) -> tuple[ModelDataset, MLModel, ModelPromotionApproval, ModelTrainingJob]:
+    """Train a local-only initial candidate from explicitly synthetic examples.
+
+    This path preserves the normal independent promotion and explicit activation
+    gates. It is intentionally unavailable as a general training shortcut.
+    """
+    labels = [item.get("label") for item in examples]
+    distribution = Counter(labels)
+    if set(distribution) != {"low", "elevated"} or min(distribution.values()) < 20:
+        raise ImprovementConflict(
+            "Synthetic bootstrap requires at least 20 examples for each label"
+        )
+    canonical = json.dumps(
+        examples,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    train_rows, remainder = train_test_split(
+        examples,
+        test_size=0.4,
+        random_state=42,
+        stratify=labels,
+    )
+    remainder_labels = [item["label"] for item in remainder]
+    validation_rows, test_rows = train_test_split(
+        remainder,
+        test_size=0.5,
+        random_state=43,
+        stratify=remainder_labels,
+    )
+    now = datetime.now(timezone.utc)
+    dataset = ModelDataset(
+        id=uuid4(),
+        tenant_id=tenant_id,
+        created_by=actor_id,
+        version=f"synthetic-bootstrap-{uuid4().hex[:12]}",
+        snapshot_hash=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        row_count=len(examples),
+        train_count=len(train_rows),
+        validation_count=len(validation_rows),
+        test_count=len(test_rows),
+        snapshot_json={
+            "source": "synthetic_demo",
+            "provenance_note": "Synthetic demonstration data; not real business outcomes.",
+            "label_distribution": dict(distribution),
+            "train": train_rows,
+            "validation": validation_rows,
+            "test": test_rows,
+        },
+        created_at=now,
+    )
+    db.add(dataset)
+    db.flush()
+    append_audit_event(
+        db,
+        tenant_id=tenant_id,
+        actor_user_id=actor_id,
+        entity_type="model_dataset",
+        entity_id=dataset.id,
+        event_type="synthetic_model_bootstrap_dataset_created",
+        source="module_11_initial_model_bootstrap",
+        outcome="synthetic_demo",
+        metadata={
+            "snapshot_hash": dataset.snapshot_hash,
+            "row_count": dataset.row_count,
+            "label_distribution": dict(distribution),
+        },
+    )
+    db.commit()
+    db.refresh(dataset)
+    model, promotion, job = train_and_evaluate_dataset(
+        db, tenant_id, actor_id, dataset.id
+    )
+    model.metadata_json = {
+        **(model.metadata_json or {}),
+        "data_provenance": "synthetic_demo",
+        "real_world_performance_claim": False,
+    }
+    db.commit()
+    db.refresh(model)
+    return dataset, model, promotion, job
 
 
 def train_and_evaluate_dataset(

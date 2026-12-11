@@ -30,6 +30,11 @@ from backend.app.llm.service import (
     AnalysisUnavailable,
     analyze_purchase_request,
 )
+from backend.app.ml.improvement import (
+    ImprovementConflict,
+    create_synthetic_bootstrap_candidate,
+    resolve_model_promotion,
+)
 from backend.app.api.routes.requests import PurchaseRequestCreate
 from backend.app.main import app
 from backend.app.ml import service as ml_service
@@ -401,6 +406,139 @@ def test_ollama_provider_timeout_is_surfaced():
     )
     with pytest.raises(LLMProviderError):
         provider.analyze({"field": "value"})
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ([{"name": "qwen2.5:3b"}], {"available": True, "model_available": True, "reason": None}),
+        ([{"name": "other:latest"}], {"available": True, "model_available": False, "reason": "configured_model_not_present"}),
+    ],
+)
+def test_ollama_status_checks_configured_model(models, expected):
+    provider = OllamaProvider(
+        "http://host.docker.internal:11434",
+        "qwen2.5:3b",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"models": models})
+        ),
+    )
+    assert provider.check_status() == expected
+
+
+def test_ollama_status_sanitizes_unavailable_provider_error():
+    def fail(request):
+        raise httpx.ConnectError("private host and port should not escape")
+
+    provider = OllamaProvider(
+        "http://host.docker.internal:11434",
+        "qwen2.5:3b",
+        transport=httpx.MockTransport(fail),
+    )
+    assert provider.check_status() == {
+        "available": False,
+        "model_available": False,
+        "reason": "local_provider_unreachable",
+    }
+
+
+def test_synthetic_initial_model_candidate_keeps_independent_review_gate(
+    db_session, monkeypatch, tmp_path
+):
+    tenant_id, trainer_id = create_tenant_user(db_session)
+    reviewer_id = uuid4()
+    db_session.add(User(
+        id=reviewer_id,
+        tenant_id=tenant_id,
+        email=f"{reviewer_id}@example.test",
+        password_hash="test-only",
+        status="active",
+    ))
+    db_session.commit()
+    settings = SimpleNamespace(model_artifact_root=str(tmp_path))
+    monkeypatch.setattr("backend.app.ml.service.get_settings", lambda: settings)
+    monkeypatch.setattr("backend.app.ml.improvement.get_settings", lambda: settings)
+    examples = [
+        {
+            "features": {
+                "amount": 200 + index * 50,
+                "budget_remaining": 8000,
+                "category": "synthetic_office",
+                "currency": "USD",
+            },
+            "label": "low",
+        }
+        for index in range(20)
+    ] + [
+        {
+            "features": {
+                "amount": 10000 + index * 500,
+                "budget_remaining": 1000,
+                "category": "synthetic_restricted",
+                "currency": "USD",
+            },
+            "label": "elevated",
+        }
+        for index in range(20)
+    ]
+    dataset, model, promotion, job = create_synthetic_bootstrap_candidate(
+        db_session, tenant_id, trainer_id, examples
+    )
+    assert dataset.snapshot_json["source"] == "synthetic_demo"
+    assert dataset.snapshot_hash == model.training_data_hash
+    assert model.metadata_json["real_world_performance_claim"] is False
+    assert job.status == "completed"
+    assert model.status == "candidate"
+    assert promotion.status in {"pending", "rejected"}
+    with pytest.raises(ImprovementConflict, match="cannot approve their own"):
+        resolve_model_promotion(db_session, tenant_id, trainer_id, model.id, "approved")
+
+
+def test_analysis_status_endpoint_reports_provider_without_endpoint_details(monkeypatch):
+    from backend.app.api.routes.analysis import provider_status
+
+    provider = SimpleNamespace(
+        name="ollama",
+        model_name="qwen2.5:3b",
+        check_status=lambda: {
+            "available": False,
+            "model_available": False,
+            "reason": "local_provider_unreachable",
+        },
+    )
+    monkeypatch.setattr(
+        "backend.app.api.routes.analysis.create_provider", lambda: provider
+    )
+    result = provider_status(SimpleNamespace())
+    assert result == {
+        "provider": "ollama",
+        "model": "qwen2.5:3b",
+        "available": False,
+        "model_available": False,
+        "reason": "local_provider_unreachable",
+    }
+    assert "host.docker.internal" not in str(result)
+
+
+def test_synthetic_initial_model_bootstrap_is_rejected_outside_development(
+    db_session, monkeypatch
+):
+    from fastapi import HTTPException
+    from backend.app.api.routes.ml import bootstrap_initial_model
+
+    tenant_id, user_id = create_tenant_user(db_session)
+    monkeypatch.setattr(
+        "backend.app.api.routes.ml.get_settings",
+        lambda: SimpleNamespace(environment="production"),
+    )
+    with pytest.raises(HTTPException) as error:
+        bootstrap_initial_model(
+            SimpleNamespace(examples=[]),
+            SimpleNamespace(id=user_id),
+            tenant_id,
+            db_session,
+        )
+    assert error.value.status_code == 403
 
 
 def test_analysis_persists_only_verified_evidence(

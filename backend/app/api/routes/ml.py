@@ -6,9 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
+from backend.app.core.config import get_settings
 from backend.app.identity.authorization import get_accessible_request
 from backend.app.identity.dependencies import get_current_tenant_id, get_current_user, require_roles
-from backend.app.ml.schemas import ModelTrainingRequest
+from backend.app.ml.schemas import ModelTrainingRequest, TrainingExample
 from backend.app.ml.service import (
     BusinessRequestNotFound,
     ModelConfigurationError,
@@ -21,6 +22,7 @@ from backend.app.ml.service import (
 from backend.app.ml.improvement import (
     ImprovementConflict,
     create_drift_report,
+    create_synthetic_bootstrap_candidate,
     prepare_dataset,
     resolve_model_promotion,
     train_and_evaluate_dataset,
@@ -28,10 +30,12 @@ from backend.app.ml.improvement import (
 from backend.app.models import (
     BusinessRequest,
     MLModel,
+    MLModelDeployment,
     ModelDataset,
     ModelPromotionApproval,
     ModelTrainingJob,
     RequestEvent,
+    Tenant,
     User,
     VerifiedFeedback,
 )
@@ -48,6 +52,11 @@ class FeedbackCreate(BaseModel):
 class PromotionResolve(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: str = Field(pattern="^(approved|rejected)$")
+
+
+class SyntheticBootstrapRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    examples: list[TrainingExample] = Field(min_length=40, max_length=10000)
 
 
 def _require_any_role(db: Session, user: User, tenant_id: UUID, allowed: set[str]):
@@ -141,6 +150,46 @@ def train_model(
     except ModelConfigurationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return _model_response(model)
+
+
+@router.post("/purchase-risk/models/bootstrap", status_code=status.HTTP_201_CREATED)
+def bootstrap_initial_model(
+    body: SyntheticBootstrapRequest,
+    current_user: User = Depends(require_roles("admin")),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    if get_settings().environment != "development":
+        raise HTTPException(
+            status_code=403,
+            detail="Synthetic initial-model bootstrap is available only in local development",
+        )
+    db.execute(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update()).one()
+    deployment = db.get(MLModelDeployment, (tenant_id, "purchase_risk"))
+    if deployment is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="An active purchase-risk model already exists",
+        )
+    try:
+        dataset, model, promotion, job = create_synthetic_bootstrap_candidate(
+            db,
+            tenant_id,
+            current_user.id,
+            [example.model_dump() for example in body.examples],
+        )
+    except ImprovementConflict as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="Synthetic model data could not be split") from error
+    return {
+        "dataset": _dataset_response(dataset),
+        "model": _model_response(model),
+        "promotion": _promotion_response(promotion),
+        "training_job": _training_job_response(job),
+        "provenance": "synthetic_demo",
+        "activation": "not_activated",
+    }
 
 
 @router.post("/purchase-risk/models/{model_id}/activate")

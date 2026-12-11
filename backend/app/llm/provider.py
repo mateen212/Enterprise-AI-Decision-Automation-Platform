@@ -55,9 +55,40 @@ class OllamaProvider:
                     "OLLAMA_BASE_URL must use a loopback or private address"
                 )
         self.endpoint = base_url.rstrip("/") + "/api/chat"
+        self.status_endpoint = base_url.rstrip("/") + "/api/tags"
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self.transport = transport
+
+    def check_status(self) -> dict:
+        """Return sanitized availability and model-presence information."""
+        try:
+            with httpx.Client(
+                timeout=min(self.timeout_seconds, 5.0),
+                trust_env=False,
+                transport=self.transport,
+            ) as client:
+                response = client.get(self.status_endpoint)
+                response.raise_for_status()
+                body = response.json()
+                models = body.get("models", []) if isinstance(body, dict) else []
+                names = {
+                    item.get("name")
+                    for item in models
+                    if isinstance(item, dict) and isinstance(item.get("name"), str)
+                }
+                model_available = self.model_name in names
+                return {
+                    "available": True,
+                    "model_available": model_available,
+                    "reason": None if model_available else "configured_model_not_present",
+                }
+        except (httpx.HTTPError, ValueError, TypeError) as error:
+            return {
+                "available": False,
+                "model_available": False,
+                "reason": "local_provider_unreachable" if isinstance(error, httpx.HTTPError) else "invalid_provider_status",
+            }
 
     def analyze(self, request_data: dict) -> str:
         system_prompt = (

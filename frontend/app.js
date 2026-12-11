@@ -3,6 +3,7 @@
   let profile = null;
   let selectedRequestId = null;
   let tenantUsers = [];
+  let csvPreviewKey = null;
   const $ = (id) => document.getElementById(id);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
   const roles = () => new Set(profile?.roles || []);
@@ -36,6 +37,8 @@
     if ($("request-status").value) query.set("status_value", $("request-status").value);
     const result = await api(`/api/v1/dashboard/requests?${query}`);
     $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.title)}</td><td>${esc(row.amount)} ${esc(row.currency)}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}</span></td><td>${esc(date(row.created_at))}</td><td><div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a purchase request to start the workflow.</div>`;
+    const analysisSelect = $("analysis-request");
+    if (analysisSelect) analysisSelect.innerHTML = `<option value="">Select a request</option>${result.items.map(row => `<option value="${esc(row.id)}">${esc(row.title)} · ${esc(row.id.slice(0,8))}</option>`).join("")}`;
     document.querySelectorAll("[data-request]").forEach(button => button.addEventListener("click", () => loadRequestDetail(button.dataset.request)));
     document.querySelectorAll("[data-start-workflow]").forEach(button => button.onclick = async () => {
       try { await api(`/api/v1/workflows/purchase-requests/${encodeURIComponent(button.dataset.startWorkflow)}`, json({})); await load(); }
@@ -57,6 +60,70 @@
       }
       catch (error) { $("error").textContent = error.message; }
     });
+  }
+
+  async function loadWorkflows() {
+    const runs = await api("/api/v1/workflows?limit=100");
+    $("workflow-list").innerHTML = runs.length ? `<table><thead><tr><th>Workflow</th><th>Request</th><th>Status</th><th>Current step</th><th>Started</th><th>Failure</th></tr></thead><tbody>${runs.map(run => `<tr><td><button class="secondary" data-workflow="${esc(run.id)}">${esc(String(run.id).slice(0,8))}</button></td><td>${esc(String(run.request_id).slice(0,8))}</td><td><span class="status ${esc(run.status)}">${esc(run.status.replaceAll("_", " "))}</span></td><td>${esc(run.current_step || "—")}</td><td>${esc(date(run.started_at))}</td><td>${esc(run.failure_reason || "—")}</td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No workflow runs</strong>Submit a purchase request to start a workflow.</div>`;
+    document.querySelectorAll("[data-workflow]").forEach(button => button.addEventListener("click", () => loadWorkflowDetail(button.dataset.workflow)));
+  }
+
+  async function loadWorkflowDetail(id) {
+    const detail = $("workflow-detail");
+    detail.textContent = "Loading workflow events and tasks…";
+    try {
+      const [run, events, tasks] = await Promise.all([
+        api(`/api/v1/workflows/${encodeURIComponent(id)}`),
+        api(`/api/v1/workflows/${encodeURIComponent(id)}/events`),
+        api(`/api/v1/workflows/${encodeURIComponent(id)}/tasks`),
+      ]);
+      const eventRows = events.map(item => `<li><b>${esc(item.event_type)}</b> · ${esc(item.step || "workflow")} · ${esc(date(item.created_at))} · ${esc(item.from_state || "—")} → ${esc(item.to_state || "—")}</li>`).join("");
+      const taskRows = tasks.map(item => `<div class="evidence-card"><b>${esc(item.task_type)}</b> · <span class="status ${esc(item.status)}">${esc(item.status)}</span><p>${esc(item.failure_reason || (item.output ? JSON.stringify(item.output) : "No task output"))}</p></div>`).join("");
+      detail.innerHTML = `<h3>Run ${esc(String(run.id))}</h3><p>${esc(run.status)} · ${esc(run.current_step || "No current step")} · ${esc(run.failure_reason || "No failure reason")}</p><h3>Workflow events</h3>${eventRows ? `<ol>${eventRows}</ol>` : "No events"}<h3>Step tasks</h3><div class="list-stack">${taskRows || "No tasks"}</div>`;
+    } catch (error) { detail.textContent = error.message; }
+  }
+
+  async function loadImportHistory() {
+    const jobs = await api("/api/v1/imports");
+    $("imports-list").innerHTML = jobs.length ? `<table><thead><tr><th>Import</th><th>Source</th><th>Status</th><th>Rows</th><th>Created</th><th>Report</th></tr></thead><tbody>${jobs.map(job => `<tr><td>${esc(String(job.id).slice(0,8))}</td><td>${esc(job.source_name || job.source_type)}</td><td><span class="status ${esc(job.status)}">${esc(job.status.replaceAll("_", " "))}</span></td><td>${esc(job.inserted_rows)} inserted · ${esc(job.skipped_rows)} skipped · ${esc(job.rejected_rows)} rejected</td><td>${esc(date(job.started_at))}</td><td><button class="secondary" data-import-errors="${esc(job.id)}">View errors</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No imports yet</strong>Preview a CSV before importing it.</div>`;
+    document.querySelectorAll("[data-import-errors]").forEach(button => button.addEventListener("click", async () => {
+      try {
+        const [job, report] = await Promise.all([
+          api(`/api/v1/imports/${encodeURIComponent(button.dataset.importErrors)}`),
+          api(`/api/v1/imports/${encodeURIComponent(button.dataset.importErrors)}/errors`),
+        ]);
+        $("csv-preview-result").innerHTML = `<div class="evidence-card"><b>Import report · ${esc(job.status)}</b><p>${esc(JSON.stringify(job.error_summary || {}))}</p><p>${report.errors.length ? esc(report.errors.map(row => `Row ${row.row_number} · ${row.field_name}: ${row.explanation}`).join("\n")) : "No row-level errors."}</p></div>`;
+      } catch (error) { $("csv-preview-result").textContent = error.message; }
+    }));
+  }
+
+  function csvCurrentKey() {
+    const file = $("csv-file").files[0];
+    if (!file) return "";
+    return JSON.stringify([file.name, file.size, file.lastModified, $("csv-request-type").value, $("csv-mapping").value]);
+  }
+
+  async function searchKnowledge(event) {
+    event?.preventDefault();
+    const status = $("rag-status");
+    status.textContent = "Searching this tenant's indexed documents…";
+    $("rag-results").replaceChildren();
+    try {
+      const results = await api("/api/v1/knowledge/search", json({ query: $("rag-query").value, limit: Number($("rag-limit").value) }));
+      status.textContent = results.length ? `${results.length} passage(s) returned by tenant-scoped semantic search.` : "No indexed passages matched this question.";
+      $("rag-results").innerHTML = results.map(result => `<article class="evidence-card"><b>${esc(result.title)} · ${esc(result.version)}</b><div class="list-row-meta">Chunk ${esc(result.chunk_index)} · similarity ${esc(Number(result.similarity).toFixed(4))} · document ${esc(String(result.document_id))}</div><p>${esc(result.content)}</p></article>`).join("");
+    } catch (error) { status.textContent = `Search unavailable: ${error.message}`; }
+  }
+
+  async function checkLlmProvider() {
+    const target = $("llm-provider-status");
+    target.textContent = "Checking the configured local Ollama provider…";
+    target.className = "notice";
+    try {
+      const status = await api("/api/v1/analysis/status");
+      target.className = `notice ${status.available ? "success" : "error"}`;
+      target.textContent = `${status.provider} · ${status.model} · ${status.available ? (status.model_available ? "Available with configured model" : "Provider available; configured model missing") : `Unavailable: ${status.reason}`}`;
+    } catch (error) { target.className = "notice error"; target.textContent = `Provider status unavailable: ${error.message}`; }
   }
 
   async function loadRequestDetail(requestId) {
@@ -207,6 +274,10 @@
     } else $("approvals").textContent = tasks[2].reason.message;
     if (tasks[1].status === "rejected") $("requests").textContent = tasks[1].reason.message;
     if (tasks[3].status === "rejected") $("models").textContent = tasks[3].reason.message;
+    if (hasRole("admin")) {
+      $("nav-imports").hidden = false;
+      loadImportHistory().catch(error => { $("imports-list").textContent = error.message; });
+    }
   }
 
   $("login-form").addEventListener("submit", async event => {
@@ -223,6 +294,8 @@
       $("profile").innerHTML = `<div>${esc(profile.email)}</div><div class="muted">Roles: ${esc(profile.roles.join(", ") || "user")}</div>`;
       $("audit-card").style.display = hasRole("admin", "auditor") ? "block" : "none";
       $("nav-audit").hidden = !hasRole("admin", "auditor");
+      $("nav-models").hidden = !hasRole("admin", "decision_evaluator", "model_reviewer", "model_approver");
+      $("model-bootstrap").hidden = !hasRole("admin");
       $("nav-approvals").hidden = !hasRole("admin", "approver");
       $("create-dataset").style.display = hasRole("admin", "model_reviewer") ? "inline-block" : "none";
       $("approvals").parentElement.style.display = hasRole("admin", "approver") ? "block" : "none";
@@ -230,6 +303,22 @@
       await load();
       window.selectWorkspaceView?.("overview");
     } catch (error) { token = null; $("error").textContent = error.message; }
+  });
+  $("invitation-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const status = $("invitation-status");
+    status.textContent = "Accepting the one-time invitation…";
+    try {
+      const result = await api("/api/v1/admin/users/invitations/accept", json({
+        token: $("invitation-token").value,
+        password: $("invitation-password").value,
+      }));
+      $("tenant").value = result.tenant_id;
+      $("email").value = result.email;
+      $("invitation-token").value = "";
+      $("invitation-password").value = "";
+      status.textContent = `Invitation accepted for ${result.email}. Sign in with the password you just set.`;
+    } catch (error) { status.textContent = error.message; }
   });
   $("refresh").addEventListener("click", () => load().catch(error => $("error").textContent = error.message));
   $("change-password-form").addEventListener("submit", async event => {
@@ -252,6 +341,25 @@
   $("create-dataset").addEventListener("click", async () => {
     try { const data = await api("/api/v1/ml/datasets", json({})); $("dataset-status").textContent = `Snapshot ${data.row_count} verified rows · ${data.snapshot_hash}`; await loadModels(); }
     catch (error) { $("dataset-status").textContent = error.message; }
+  });
+  $("model-bootstrap-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const output = $("model-bootstrap-status");
+    const file = $("model-bootstrap-file").files[0];
+    if (!file) { output.textContent = "Choose the synthetic JSON dataset first."; return; }
+    let data;
+    try { data = JSON.parse(await file.text()); }
+    catch { output.textContent = "The selected file is not valid JSON."; return; }
+    if (!data || !Array.isArray(data.examples)) { output.textContent = "Dataset must contain an examples array."; return; }
+    if (!confirm(`Train a local candidate from ${data.examples.length} explicitly synthetic examples? This creates a pending model review and does not activate it.`)) return;
+    output.textContent = "Validating the synthetic dataset and training an initial candidate…";
+    try {
+      const result = await api("/api/v1/ml/purchase-risk/models/bootstrap", json({ examples: data.examples }));
+      const accuracy = result.model.metrics?.controlled_evaluation?.test?.accuracy;
+      output.textContent = `Candidate ${result.model.version} created from ${result.dataset.row_count} synthetic examples; snapshot ${result.dataset.snapshot_hash}. Independent review: ${result.promotion.status}. Test accuracy ${accuracy ?? "unavailable"} is synthetic-only and is not a real-world performance claim. Model remains inactive.`;
+      event.target.reset();
+      await loadModels();
+    } catch (error) { output.textContent = `Candidate training failed: ${error.message}`; }
   });
   $("logout").addEventListener("click", () => { token = null; profile = null; selectedRequestId = null; $("app").style.display = "none"; $("login").style.display = "grid"; $("identity").textContent = ""; $("tenant-name-display").textContent = "Your workspace"; });
   $("request-form").addEventListener("submit", async event => {
@@ -277,7 +385,7 @@
     auto_approve_limit: Number($("policy-auto-limit").value),
     human_review_above: Number($("policy-human-limit").value),
     require_human_review_for_elevated_risk: $("policy-elevated-risk").checked,
-    reject_conflicts: $("policy-reject-conflicts").checked,
+    reject_policy_conflicts: $("policy-reject-conflicts").checked,
     approval_due_hours: Number($("policy-due-hours").value),
     approval_roles: [...document.querySelectorAll('input[name="policy-approval-role"]:checked')].map(input => input.value),
   });
@@ -310,4 +418,52 @@
     try { await api("/api/v1/integrations", json({ name: $("integration-name").value, provider: "postgresql", secret_reference: $("integration-secret").value, config })); await loadAdmin(); }
     catch (error) { $("error").textContent = error.message; }
   });
+
+  $("refresh-workflows").addEventListener("click", () => loadWorkflows().catch(error => { $("workflow-list").textContent = error.message; }));
+  $("rag-form").addEventListener("submit", searchKnowledge);
+  $("check-llm").addEventListener("click", checkLlmProvider);
+  $("analysis-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const target = $("analysis-result");
+    target.textContent = "Requesting structured analysis from the configured provider…";
+    try {
+      const result = await api(`/api/v1/analysis/purchase/${encodeURIComponent($("analysis-request").value)}`, { method: "POST" });
+      target.innerHTML = `<article class="evidence-card"><b>${esc(result.provider)} · ${esc(result.model)}</b><p>${esc(JSON.stringify(result.analysis, null, 2))}</p><div class="list-row-meta">Created ${esc(date(result.created_at))} · request ${esc(String(result.request_id))}</div></article>`;
+    } catch (error) { target.textContent = `Analysis unavailable: ${error.message}`; }
+  });
+  $("csv-file").addEventListener("change", () => { csvPreviewKey = null; $("csv-import").disabled = true; });
+  for (const id of ["csv-request-type", "csv-mapping"]) $(id).addEventListener("input", () => { csvPreviewKey = null; $("csv-import").disabled = true; });
+  $("csv-preview").addEventListener("click", async () => {
+    const file = $("csv-file").files[0];
+    const output = $("csv-preview-result");
+    csvPreviewKey = null;
+    $("csv-import").disabled = true;
+    if (!file) { output.textContent = "Choose a CSV file first."; return; }
+    let mapping;
+    try { mapping = JSON.parse($("csv-mapping").value); if (!mapping || Array.isArray(mapping) || typeof mapping !== "object") throw new Error(); }
+    catch { output.textContent = "Column mapping must be a JSON object."; return; }
+    const form = new FormData(); form.append("file", file); form.append("request_type", $("csv-request-type").value); form.append("mapping", JSON.stringify(mapping));
+    output.textContent = "Validating the CSV without importing rows…";
+    try {
+      const result = await api("/api/v1/imports/preview", { method: "POST", body: form });
+      csvPreviewKey = csvCurrentKey();
+      output.innerHTML = `<div class="evidence-card"><b>Preview · ${esc(result.total_rows)} rows · ${esc(result.valid_rows)} valid · ${esc(result.rejected_rows)} rejected</b><div class="list-row-meta">Headers: ${esc(result.headers.join(", "))}</div><p>${esc(JSON.stringify(result.preview, null, 2))}</p>${result.errors.length ? `<p>${esc(result.errors.map(error => `Row ${error.row_number} · ${error.field_name}: ${error.explanation}`).join("\n"))}</p>` : ""}</div>`;
+      $("csv-import").disabled = result.valid_rows < 1;
+    } catch (error) { output.textContent = `Preview failed: ${error.message}`; }
+  });
+  $("csv-import-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!csvPreviewKey || csvPreviewKey !== csvCurrentKey()) { $("csv-preview-result").textContent = "Preview this exact file and mapping before importing."; $("csv-import").disabled = true; return; }
+    const form = new FormData(); form.append("file", $("csv-file").files[0]); form.append("request_type", $("csv-request-type").value); form.append("mapping", $("csv-mapping").value);
+    $("csv-preview-result").textContent = "Importing validated rows…";
+    try {
+      const result = await api("/api/v1/imports", { method: "POST", body: form });
+      csvPreviewKey = null; $("csv-import").disabled = true;
+      $("csv-preview-result").textContent = `Import ${result.status}: ${result.inserted_rows} inserted, ${result.skipped_rows} skipped, ${result.rejected_rows} rejected.`;
+      await Promise.all([loadImportHistory(), loadRequests()]);
+    } catch (error) { $("csv-preview-result").textContent = `Import failed: ${error.message}`; }
+  });
+  document.querySelectorAll('[data-view-tab="workflows"]').forEach(button => button.addEventListener("click", () => loadWorkflows().catch(error => { $("workflow-list").textContent = error.message; })));
+  document.querySelectorAll('[data-view-tab="imports"]').forEach(button => button.addEventListener("click", () => loadImportHistory().catch(error => { $("imports-list").textContent = error.message; })));
+  document.querySelectorAll('[data-view-tab="analysis"]').forEach(button => button.addEventListener("click", checkLlmProvider));
 })();

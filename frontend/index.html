@@ -33,6 +33,7 @@
           <input id="password" type="password" autocomplete="current-password" required>
           <button type="submit" style="width:100%;min-height:43px">Sign in to workspace</button>
         </form>
+        <details class="invitation-accept"><summary>Accept a team invitation</summary><p class="field-hint">Use the one-time token delivered by your organization administrator.</p><form id="invitation-form"><label for="invitation-token">Invitation token</label><input id="invitation-token" type="password" minlength="32" maxlength="256" autocomplete="off" required><label for="invitation-password">Choose password (12+ characters)</label><input id="invitation-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required><div class="form-actions"><button class="secondary">Accept invitation</button></div></form><p id="invitation-status" class="muted" role="status" aria-live="polite"></p></details>
         <p class="hint">Your session token stays in memory and is cleared when this page closes.</p>
         <a class="login-link" href="/dashboard/platform.html">Platform administrator sign in <span aria-hidden="true">→</span></a>
       </div>
@@ -47,6 +48,7 @@
         <nav class="side-nav">
           <button class="active" type="button" aria-current="page" data-view-tab="overview" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg></span>Overview</button>
           <button type="button" data-view-tab="requests" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h8l4 4v14H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>Purchase requests</button>
+          <button type="button" data-view-tab="workflows" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5h5v5H5zM14 14h5v5h-5zM10 7.5h4a3 3 0 0 1 3 3V14"/><path d="m14 12 3 3 3-3"/></svg></span>Workflow runs</button>
           <button type="button" data-view-tab="approvals" data-nav-link id="nav-approvals"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/><circle cx="12" cy="12" r="9"/></svg></span>Approval queue</button>
         </nav>
         <div class="nav-caption">Administration</div>
@@ -54,8 +56,11 @@
           <button type="button" data-view-tab="users" data-nav-link id="nav-users" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>Users &amp; roles</button>
           <button type="button" data-view-tab="policies" data-nav-link id="nav-policies" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 7h8M8 11h8M8 15h5"/></svg></span>Policies</button>
           <button type="button" data-view-tab="documents" data-nav-link id="nav-documents" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg></span>Knowledge documents</button>
+          <button type="button" data-view-tab="rag" data-nav-link id="nav-rag"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4M8 10h5M8 13h3"/></svg></span>RAG explorer</button>
+          <button type="button" data-view-tab="imports" data-nav-link id="nav-imports" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg></span>CSV imports</button>
           <button type="button" data-view-tab="integrations" data-nav-link id="nav-integrations" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 12h8m-4-4v8"/><circle cx="12" cy="12" r="9"/></svg></span>Integrations</button>
           <button type="button" data-view-tab="models" data-nav-link id="nav-models"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.64 5.64l2.12 2.12m8.48 8.48 2.12 2.12m0-12.72-2.12 2.12m-8.48 8.48-2.12 2.12"/><circle cx="12" cy="12" r="4"/></svg></span>Model registry</button>
+          <button type="button" data-view-tab="analysis" data-nav-link id="nav-analysis"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4zM8 9h8M8 12h5"/></svg></span>LLM analysis</button>
           <button type="button" data-view-tab="audit" data-nav-link id="nav-audit" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/><circle cx="18" cy="18" r="3"/></svg></span>Audit history</button>
         </nav>
         <div class="sidebar-bottom"><div class="tenant-label">Organization</div><div id="tenant-name-display" class="tenant-name">Your workspace</div></div>
@@ -94,6 +99,7 @@
             </section>
             <section id="model-card" class="card span-5" data-view-panel="models" aria-labelledby="model-heading">
               <div class="card-header"><div><h2 id="model-heading">Model registry</h2><p>Model governance and verified evaluation data.</p></div><span class="badge info">Advisory</span></div>
+              <details id="model-bootstrap"><summary>Local initial model · synthetic data only</summary><p class="field-hint">Use only for local development. The dataset is synthetic and does not represent real-world accuracy. Training creates a candidate; a distinct model approver must review it, and a tenant administrator must activate it separately.</p><form id="model-bootstrap-form"><label for="model-bootstrap-file">Synthetic labeled dataset (JSON)</label><input id="model-bootstrap-file" type="file" accept=".json,application/json" required><div class="form-actions"><button class="secondary">Train initial candidate</button></div></form><p id="model-bootstrap-status" class="muted" role="status" aria-live="polite"></p></details>
               <button id="create-dataset" class="secondary" type="button">Snapshot verified labels</button>
               <div id="dataset-status" class="muted" style="margin-top:11px" aria-live="polite"></div>
               <div id="models" class="list-stack" style="margin-top:13px">Loading models…</div>
@@ -110,6 +116,12 @@
             <section class="card span-12" data-view-panel="requests" aria-labelledby="request-detail-heading">
               <div class="card-header"><div><h2 id="request-detail-heading">Request lifecycle</h2><p>Decision evidence and execution history for the selected request.</p></div></div>
               <div id="request-detail" class="empty-state">Select a request above to inspect its workflow and decision history.</div>
+            </section>
+            <section class="card span-12" data-view-panel="workflows" aria-labelledby="workflow-heading" hidden>
+              <div class="card-header"><div><h2 id="workflow-heading">Purchase workflow runs</h2><p>Inspect persisted state, event history, and task outcomes. Decision, approval, and automation remain separate authorized actions.</p></div><button id="refresh-workflows" class="secondary" type="button">Refresh runs</button></div>
+              <div class="workflow-stage-list" aria-label="Purchase request lifecycle"><span>Request</span><span>Validation</span><span>ML</span><span>Knowledge</span><span>LLM</span><span>Decision</span><span>Approval</span><span>Mock action</span></div>
+              <div id="workflow-list" class="table-scroll" aria-live="polite">Loading workflow runs…</div>
+              <div id="workflow-detail" class="empty-state">Select a workflow run to inspect its events and tasks.</div>
             </section>
             <section id="approval-section" class="card span-12" data-view-panel="approvals" aria-labelledby="approvals-heading">
               <div class="card-header"><div><h2 id="approvals-heading">Approval queue</h2><p>Pending reviews assigned to you or available for authorized assignment.</p></div></div>
@@ -153,6 +165,22 @@
               <form id="document-form"><label for="document-title">Document title</label><input id="document-title" maxlength="300" placeholder="Procurement policy" required><label for="document-version">Version</label><input id="document-version" maxlength="40" placeholder="2026.1" required><label for="document-file">Policy or knowledge file</label><input id="document-file" type="file" accept=".txt,.pdf" required><p class="field-hint">Supported: UTF-8 TXT or text PDF.</p><div class="form-actions"><button>Upload and process</button></div></form>
               <div id="documents-list" class="list-stack" style="margin-top:18px"></div>
             </section>
+            <section class="card span-12" data-view-panel="rag" hidden aria-labelledby="rag-heading">
+              <div class="card-header"><div><h2 id="rag-heading">Tenant knowledge search</h2><p>Search indexed policy and reference text in this tenant's vector index. Results are actual passages returned by pgvector.</p></div><span class="badge info">Tenant scoped</span></div>
+              <form id="rag-form" class="form-grid"><div class="full"><label for="rag-query">Question or search phrase</label><textarea id="rag-query" maxlength="2000" required placeholder="What approval is required for an emergency purchase?"></textarea></div><div><label for="rag-limit">Maximum passages</label><select id="rag-limit"><option>3</option><option selected>5</option><option>8</option><option>10</option></select></div><div class="form-actions"><button>Search indexed documents</button></div></form>
+              <div id="rag-status" class="muted" role="status" aria-live="polite">Search requires PostgreSQL with pgvector and an available local embedding model.</div><div id="rag-results" class="list-stack"></div>
+            </section>
+            <section class="card span-12" data-view-panel="imports" hidden aria-labelledby="imports-heading">
+              <div class="card-header"><div><h2 id="imports-heading">CSV request imports</h2><p>Preview validates a CSV without saving rows. Import creates source records only; only purchase requests support the current workflow.</p></div><span class="badge warning">Admin only</span></div>
+              <form id="csv-import-form"><div class="form-grid"><div><label for="csv-request-type">Request category</label><select id="csv-request-type"><option value="purchase_request">Purchase request · workflow supported</option><option value="customer_complaint">Customer complaint · no workflow</option><option value="financial_transaction">Financial transaction · no workflow</option><option value="employee_request">Employee request · no workflow</option><option value="vendor_invoice">Vendor invoice · no workflow</option><option value="operational_issue">Operational issue · no workflow</option></select></div><div><label for="csv-file">UTF-8 CSV file</label><input id="csv-file" type="file" accept=".csv,text/csv" required></div><div class="full"><label for="csv-mapping">Source column mapping (JSON)</label><textarea id="csv-mapping" rows="3" required>{"title":"title","description":"description","amount":"amount","currency":"currency","requester_email":"requester_email"}</textarea><p class="field-hint">Mapping keys are source CSV headers; values are target request fields.</p></div></div><div class="form-actions"><button id="csv-preview" class="secondary" type="button">Preview and validate</button><button id="csv-import" type="submit" disabled>Import validated rows</button></div></form>
+              <div id="csv-preview-result" class="list-stack" aria-live="polite"></div><h3>Import history</h3><div id="imports-list" class="table-scroll" aria-live="polite">Loading imports…</div>
+            </section>
+            <section class="card span-12" data-view-panel="analysis" hidden aria-labelledby="analysis-heading">
+              <div class="card-header"><div><h2 id="analysis-heading">LLM analysis</h2><p>Structured language analysis is advisory. It does not make decisions or authorize actions.</p></div><button id="check-llm" class="secondary" type="button">Check local provider</button></div>
+              <div id="llm-provider-status" class="notice" role="status" aria-live="polite">Checking provider…</div>
+              <form id="analysis-form" class="form-grid"><div><label for="analysis-request">Purchase request</label><select id="analysis-request" required><option value="">Select a request</option></select></div><div class="form-actions"><button>Run analysis</button></div></form>
+              <div id="analysis-result" class="list-stack" aria-live="polite"></div>
+            </section>
             <section id="integrations-card" class="card span-6" data-view-panel="integrations" hidden aria-labelledby="integrations-heading">
               <div class="card-header"><div><h2 id="integrations-heading">Data integrations</h2><p>Manage approved read-only database configurations.</p></div></div>
               <form id="integration-form"><label for="integration-name">Integration name</label><input id="integration-name" required><label for="integration-secret">Server-managed secret reference</label><input id="integration-secret" required><p class="field-hint">Secret values are resolved server-side and are never returned here.</p><div class="form-grid"><div><label for="integration-host">Approved database host</label><input id="integration-host" required></div><div><label for="integration-port">Port</label><input id="integration-port" type="number" value="5432" required></div><div><label for="integration-database">Database</label><input id="integration-database" required></div><div><label for="integration-username">Read-only username</label><input id="integration-username" required></div><div class="full"><label for="integration-table">Source table</label><input id="integration-table" required></div></div><div class="form-actions"><button>Create configuration</button></div></form>
@@ -188,6 +216,6 @@
     document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
     document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
   </script>
-  <script src="/dashboard/app.js" defer></script>
+  <script src="/dashboard/app.js?v=20261211-1" defer></script>
 </body>
 </html>

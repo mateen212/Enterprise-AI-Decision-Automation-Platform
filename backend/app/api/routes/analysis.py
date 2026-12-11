@@ -37,6 +37,29 @@ def _analysis_response(record: LLMAnalysis) -> dict:
     }
 
 
+@router.get("/status")
+def provider_status(
+    _: User = Depends(get_current_user),
+):
+    """Expose only local provider readiness, never endpoint details."""
+    try:
+        provider = create_provider()
+        status = provider.check_status()
+    except (LLMProviderError, AttributeError):
+        return {
+            "provider": "ollama",
+            "model": "configured local model",
+            "available": False,
+            "model_available": False,
+            "reason": "local_provider_configuration_invalid",
+        }
+    return {
+        "provider": provider.name,
+        "model": provider.model_name,
+        **status,
+    }
+
+
 @router.post("/purchase/{request_id}")
 def analyze_purchase(
     request_id: UUID,

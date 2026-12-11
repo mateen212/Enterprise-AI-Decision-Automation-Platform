@@ -1,0 +1,446 @@
+{
+  "provenance": "synthetic_demo",
+  "warning": "Synthetic demonstration data; not real business outcomes or evidence of real-world model accuracy.",
+  "examples": [
+    {
+      "features": {
+        "amount": 150,
+        "budget_remaining": 9000,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 225,
+        "budget_remaining": 8980,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 300,
+        "budget_remaining": 8960,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_preferred_vendor_2"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 375,
+        "budget_remaining": 8940,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 450,
+        "budget_remaining": 8920,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 525,
+        "budget_remaining": 8900,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_preferred_vendor_2"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 600,
+        "budget_remaining": 8880,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 675,
+        "budget_remaining": 8860,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 750,
+        "budget_remaining": 8840,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_preferred_vendor_2"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 825,
+        "budget_remaining": 8820,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 900,
+        "budget_remaining": 8800,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 975,
+        "budget_remaining": 8780,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_preferred_vendor_2"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1050,
+        "budget_remaining": 8760,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1125,
+        "budget_remaining": 8740,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1200,
+        "budget_remaining": 8720,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_preferred_vendor_2"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1275,
+        "budget_remaining": 8700,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1350,
+        "budget_remaining": 8680,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1425,
+        "budget_remaining": 8660,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_preferred_vendor_2"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1500,
+        "budget_remaining": 8640,
+        "category": "office_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_preferred_vendor_0"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 1575,
+        "budget_remaining": 8620,
+        "category": "software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_preferred_vendor_1"
+      },
+      "label": "low"
+    },
+    {
+      "features": {
+        "amount": 9000,
+        "budget_remaining": 5000,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 9850,
+        "budget_remaining": 4800,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 10700,
+        "budget_remaining": 4600,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_unverified_vendor_2"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 11550,
+        "budget_remaining": 4400,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 12400,
+        "budget_remaining": 4200,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 13250,
+        "budget_remaining": 4000,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_unverified_vendor_2"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 14100,
+        "budget_remaining": 3800,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 14950,
+        "budget_remaining": 3600,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 15800,
+        "budget_remaining": 3400,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_unverified_vendor_2"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 16650,
+        "budget_remaining": 3200,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 17500,
+        "budget_remaining": 3000,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 18350,
+        "budget_remaining": 2800,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_unverified_vendor_2"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 19200,
+        "budget_remaining": 2600,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 20050,
+        "budget_remaining": 2400,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 20900,
+        "budget_remaining": 2200,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_unverified_vendor_2"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 21750,
+        "budget_remaining": 2000,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 22600,
+        "budget_remaining": 1800,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_0",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 23450,
+        "budget_remaining": 1600,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_1",
+        "vendor": "synthetic_unverified_vendor_2"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 24300,
+        "budget_remaining": 1400,
+        "category": "restricted_equipment",
+        "currency": "USD",
+        "department": "synthetic_department_2",
+        "vendor": "synthetic_unverified_vendor_0"
+      },
+      "label": "elevated"
+    },
+    {
+      "features": {
+        "amount": 25150,
+        "budget_remaining": 1200,
+        "category": "unplanned_software",
+        "currency": "USD",
+        "department": "synthetic_department_3",
+        "vendor": "synthetic_unverified_vendor_1"
+      },
+      "label": "elevated"
+    }
+  ]
+}
