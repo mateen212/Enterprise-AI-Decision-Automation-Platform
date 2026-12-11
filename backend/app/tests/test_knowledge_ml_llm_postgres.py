@@ -10,7 +10,8 @@ from sqlalchemy import MetaData, Table, create_engine, delete, func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.knowledge import service as knowledge_service
-from backend.app.knowledge.service import retrieve_chunks
+from backend.app.knowledge.service import ingest_document, retrieve_chunks
+from backend.app.knowledge.storage import LocalKnowledgeStorage
 from backend.app.db.session import get_db
 from backend.app.identity.dependencies import (
     get_current_tenant_id,
@@ -210,6 +211,51 @@ def test_postgres_vector_search_is_tenant_scoped(postgres_context, monkeypatch):
         results = retrieve_chunks(db, tenant_a, "purchase policy", limit=5)
         assert results
         assert {item["title"] for item in results} == {"Tenant A policy"}
+
+
+def test_postgres_document_ingestion_persists_parent_before_chunks(
+    postgres_context,
+    monkeypatch,
+    tmp_path,
+):
+    session_factory, cleanup_ids = postgres_context
+    tenant_id, _ = create_tenant_user(session_factory, cleanup_ids, "ingestion")
+    monkeypatch.setattr(
+        knowledge_service,
+        "embed_texts",
+        lambda texts: [[1.0] + [0.0] * 383 for _ in texts],
+    )
+    monkeypatch.setattr(
+        knowledge_service,
+        "get_settings",
+        lambda: SimpleNamespace(embedding_model_name="integration-test"),
+    )
+
+    with session_factory() as db:
+        document = ingest_document(
+            db,
+            tenant_id,
+            "Synthetic procurement policy",
+            "test-v1",
+            "policy.txt",
+            b"Synthetic purchases require review under the active policy.",
+            LocalKnowledgeStorage(str(tmp_path)),
+        )
+        chunks = db.scalars(
+            select(KnowledgeChunk).where(
+                KnowledgeChunk.tenant_id == tenant_id,
+                KnowledgeChunk.document_id == document.id,
+            )
+        ).all()
+
+    assert document.status == "indexed"
+    assert len(chunks) == 1
+    assert chunks[0].content == (
+        "Synthetic purchases require review under the active policy."
+    )
+    assert (tmp_path / str(tenant_id) / f"{document.id.hex}.bin").read_bytes() == (
+        b"Synthetic purchases require review under the active policy."
+    )
 
 
 def test_postgres_model_prediction_and_analysis_are_tenant_scoped(

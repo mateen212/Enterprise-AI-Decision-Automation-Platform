@@ -152,20 +152,23 @@ def ingest_document(
         embedding_model=settings.embedding_model_name,
     )
     db.add(document)
-    db.add_all(
-        KnowledgeChunk(
-            id=uuid4(),
-            tenant_id=tenant_id,
-            document_id=document_id,
-            chunk_reference=f"{document_id.hex}:{index}",
-            chunk_index=index,
-            content_hash=hashlib.sha256(chunk.encode("utf-8")).hexdigest(),
-            content=chunk,
-            embedding=vector,
-        )
-        for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
-    )
     try:
+        # The chunk rows reference the document through a composite
+        # tenant/document foreign key. Persist the parent before its chunks.
+        db.flush()
+        db.add_all(
+            KnowledgeChunk(
+                id=uuid4(),
+                tenant_id=tenant_id,
+                document_id=document_id,
+                chunk_reference=f"{document_id.hex}:{index}",
+                chunk_index=index,
+                content_hash=hashlib.sha256(chunk.encode("utf-8")).hexdigest(),
+                content=chunk,
+                embedding=vector,
+            )
+            for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
+        )
         db.commit()
     except SQLAlchemyError:
         db.rollback()

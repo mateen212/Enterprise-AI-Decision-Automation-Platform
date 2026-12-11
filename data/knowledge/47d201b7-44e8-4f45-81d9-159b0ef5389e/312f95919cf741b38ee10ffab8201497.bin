@@ -1,0 +1,36 @@
+SYNTHETIC DEMONSTRATION POLICY — NOT A REAL ORGANIZATION POLICY
+Version: 2026.1
+
+This file contains fictional example procurement rules for local application demonstration only.
+No real company, vendor, employee, budget, or authorization is represented.
+
+Purchase thresholds
+- Purchases up to USD 5,000 may be considered for policy-based automatic approval only when the active structured policy, valid ML evidence, valid LLM evidence, and all required checks permit it.
+- Purchases over USD 5,000 and up to USD 25,000 require review by an authorized approver.
+- Purchases over USD 25,000 require a procurement approver and a second finance approver before any order action.
+
+Budget requirements
+- Every purchase must identify a department budget owner and show sufficient remaining budget.
+- Requests that exceed the remaining budget must be held for human review and cannot be automatically approved.
+- Currency conversion and cross-border tax handling are outside this demonstration policy.
+
+Preferred vendors
+- Fictional preferred vendors are Northstar Office Supply and Example Cloud Tools.
+- A request for a vendor outside the preferred list requires procurement review before purchase.
+- Vendor preference is advisory evidence and does not replace deterministic policy or approval checks.
+
+Restricted purchases
+- New software subscriptions, regulated equipment, personal devices, and purchases involving sensitive data require human review regardless of amount.
+- Split purchases intended to avoid an approval threshold are prohibited and must be escalated.
+- No policy document can grant a user a role or permission.
+
+Emergency purchasing
+- An emergency request must explain the operational impact, time constraint, and alternatives considered.
+- Emergency purchases still require an authorized human approver and post-purchase review.
+- Emergency status does not authorize bypassing identity, tenant, policy, payload-integrity, or automation checks.
+
+Approval and action boundaries
+- The request owner may submit and track a request but may not approve their own request.
+- Decision evaluation, human approval, and mock purchase-order execution are separate application actions.
+- LLM analysis and ML predictions are advisory only. The deterministic decision engine and current authorization rules remain authoritative.
+- The local purchase-order adapter is a mock and does not contact an ERP, supplier, payment system, or external purchasing service.
