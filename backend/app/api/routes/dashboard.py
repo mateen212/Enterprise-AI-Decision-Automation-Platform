@@ -8,7 +8,7 @@ from backend.app.db.session import get_db
 from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
 from backend.app.identity.service import get_user_roles
 from backend.app.models import (
-    ApprovalTask, AutomationAction, BusinessRequest, Decision, LLMAnalysis,
+    ApprovalTask, AutomationAction, BusinessRequest, Decision, LLMAnalysis, RequestEvent,
     MLModel, MLPrediction, User, WorkflowRun,
 )
 
@@ -94,8 +94,20 @@ def dashboard_request_detail(
     analyses = db.scalars(select(LLMAnalysis).where(
         LLMAnalysis.tenant_id == tenant_id, LLMAnalysis.request_id == request_id,
     )).all()
+    request_events = db.scalars(select(RequestEvent).where(
+        RequestEvent.tenant_id == tenant_id,
+        RequestEvent.request_id == request_id,
+    ).order_by(RequestEvent.created_at.asc(), RequestEvent.id.asc())).all()
     return {
         "request": _request_summary(request),
+        "events": [{
+            "event_type": row.event_type,
+            "created_at": row.created_at,
+            "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+            "previous_state": row.previous_state,
+            "new_state": row.new_state,
+            "data": row.event_data or {},
+        } for row in request_events],
         "workflows": [{"id": str(row.id), "status": row.status, "current_step": row.current_step} for row in runs],
         "predictions": [{"id": str(row.id), "label": row.prediction, "confidence": row.confidence, "created_at": row.created_at} for row in predictions],
         "analyses": [{

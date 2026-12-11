@@ -105,15 +105,30 @@ def test_authenticated_tenant_can_submit_all_six_request_categories(client):
     )
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
     categories = {
-        "purchase_request": "purchase_request",
-        "customer complaint": "customer_complaint",
-        "financial_transaction": "financial_transaction",
-        "employee_request": "employee_request",
-        "vendor_invoice": "vendor_invoice",
-        "operational_issue": "operational_issue",
+        "purchase_request": ("purchase_request", {}),
+        "customer complaint": (
+            "customer_complaint",
+            {"customer_reference": "customer-1", "product_or_service": "widget"},
+        ),
+        "financial_transaction": (
+            "financial_transaction",
+            {"transaction_reference": "txn-1", "counterparty": "supplier"},
+        ),
+        "employee_request": (
+            "employee_request",
+            {"request_kind": "leave", "start_date": "2026-12-20", "end_date": "2026-12-21"},
+        ),
+        "vendor_invoice": (
+            "vendor_invoice",
+            {"vendor_id": "vendor-1", "invoice_number": "INV-1", "invoice_date": "2026-12-01"},
+        ),
+        "operational_issue": (
+            "operational_issue",
+            {"affected_service": "api", "severity": "medium"},
+        ),
     }
 
-    for request_type, expected_type in categories.items():
+    for request_type, (expected_type, details) in categories.items():
         response = client.post(
             "/api/v1/requests",
             headers=headers,
@@ -122,11 +137,10 @@ def test_authenticated_tenant_can_submit_all_six_request_categories(client):
                 "payload": {
                     "title": f"Synthetic {expected_type}",
                     "description": "Synthetic intake acceptance record",
-                    **(
-                        {"amount": 125.50, "currency": "usd"}
-                        if expected_type == "purchase_request"
-                        else {}
-                    ),
+                    **({"amount": 125.50, "currency": "usd"}
+                       if expected_type in {"purchase_request", "financial_transaction", "vendor_invoice"}
+                       else {}),
+                    **({"category_details": details} if details else {}),
                 },
             },
         )
@@ -140,7 +154,7 @@ def test_authenticated_tenant_can_submit_all_six_request_categories(client):
     listed = client.get("/api/v1/dashboard/requests", headers=headers)
     assert listed.status_code == 200
     assert {row["request_type"] for row in listed.json()["items"]} == set(
-        categories.values()
+        {request_type for request_type, _ in categories.values()}
     )
 
 

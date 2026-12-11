@@ -36,10 +36,28 @@
     if ($("request-search").value.trim()) query.set("q", $("request-search").value.trim());
     if ($("request-status").value) query.set("status_value", $("request-status").value);
     const result = await api(`/api/v1/dashboard/requests?${query}`);
-    $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Category</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.request_type.replaceAll("_", " "))}</td><td>${esc(row.title)}</td><td>${row.amount == null ? "—" : `${esc(row.amount)} ${esc(row.currency || "")}`}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}</span></td><td>${esc(date(row.created_at))}</td><td>${row.request_type === "purchase_request" ? `<div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div>` : `<span class="muted">Intake only</span>`}</td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a request to begin.</div>`;
+    $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Category</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.request_type.replaceAll("_", " "))}</td><td>${esc(row.title)}</td><td>${row.amount == null ? "—" : `${esc(row.amount)} ${esc(row.currency || "")}`}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}</span></td><td>${esc(date(row.created_at))}</td><td>${row.request_type === "purchase_request" ? `<div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div>` : row.request_type === "customer_complaint" ? `<div class="button-row">${hasRole("admin", "decision_evaluator") && row.status === "submitted" ? `<button data-complaint-process="${esc(row.id)}">Triage</button>` : ""}${hasRole("admin", "approver") && row.status === "in_review" ? `<button data-complaint-review="${esc(row.id)}">Review</button><button class="secondary" data-complaint-resolve="${esc(row.id)}">Resolve</button>` : ""}</div>` : `<span class="muted">Intake only</span>`}</td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a request to begin.</div>`;
     const analysisSelect = $("analysis-request");
     if (analysisSelect) analysisSelect.innerHTML = `<option value="">Select a request</option>${result.items.map(row => `<option value="${esc(row.id)}">${esc(row.title)} · ${esc(row.id.slice(0,8))}</option>`).join("")}`;
     document.querySelectorAll("[data-request]").forEach(button => button.addEventListener("click", () => loadRequestDetail(button.dataset.request)));
+    document.querySelectorAll("[data-complaint-process]").forEach(button => button.onclick = async () => {
+      try { await api(`/api/v1/complaints/${encodeURIComponent(button.dataset.complaintProcess)}/process`, json({})); await load(); }
+      catch (error) { $("error").textContent = error.message; }
+    });
+    document.querySelectorAll("[data-complaint-review]").forEach(button => button.onclick = async () => {
+      const comment = prompt("Review comment (required):"); if (!comment?.trim()) return;
+      const outcome = prompt("Enter approve, reject, or request_information:", "approve");
+      if (!["approve", "reject", "request_information"].includes(outcome)) return;
+      try { await api(`/api/v1/complaints/${encodeURIComponent(button.dataset.complaintReview)}/review`, json({ outcome, comment })); await load(); }
+      catch (error) { $("error").textContent = error.message; }
+    });
+    document.querySelectorAll("[data-complaint-resolve]").forEach(button => button.onclick = async () => {
+      const comment = prompt("Resolution note (required):"); if (!comment?.trim()) return;
+      const action = prompt("Enter close_with_response or escalate:", "close_with_response");
+      if (!["close_with_response", "escalate"].includes(action)) return;
+      try { await api(`/api/v1/complaints/${encodeURIComponent(button.dataset.complaintResolve)}/resolve`, json({ action, comment })); await load(); }
+      catch (error) { $("error").textContent = error.message; }
+    });
     document.querySelectorAll("[data-start-workflow]").forEach(button => button.onclick = async () => {
       try { await api(`/api/v1/workflows/purchase-requests/${encodeURIComponent(button.dataset.startWorkflow)}`, json({})); await load(); }
       catch (error) { $("error").textContent = error.message; }
@@ -135,7 +153,9 @@
         const rows = detail[name] || [];
         return `<h3>${esc(name[0].toUpperCase() + name.slice(1))}</h3>${rows.length ? `<ul>${rows.map(row => `<li>${Object.entries(row).map(([key,value]) => `<b>${esc(key)}:</b> ${esc(typeof value === "object" ? JSON.stringify(value) : value)}`).join(" · ")}</li>`).join("")}</ul>` : `<p class="muted">No ${esc(name)} recorded</p>`}`;
       };
-      $("request-detail").innerHTML = `<h3>${esc(detail.request.title || detail.request.id)}</h3><p>${esc(detail.request.status)} · ${esc(detail.request.amount)} ${esc(detail.request.currency)} · ${esc(detail.request.vendor)}</p>${sections.map(view).join("")}`;
+      const complaintHistory = detail.request.request_type === "customer_complaint"
+        ? `<h3>Complaint processing and resolution history</h3>${(detail.events || []).length ? `<ol>${detail.events.map(event => { const evaluation = event.data?.policy_evaluation; return `<li><b>${esc(event.event_type.replaceAll("_", " "))}</b> · ${esc(date(event.created_at))}${event.data?.priority ? `<p>Priority: ${esc(event.data.priority)} · Classification: ${esc(event.data.classification)} · Knowledge: ${esc(event.data.knowledge_status)}</p>` : ""}${evaluation ? `<p>Policy ${esc(evaluation.policy_version)} · Outcome: ${esc(evaluation.outcome)} · Rule: ${esc(evaluation.matched_rule_id || "default")} · Reviewer role: ${esc((evaluation.required_reviewer_roles || []).join(", ") || "none")} · Resolution allowed: ${esc((evaluation.allowed_resolution_actions || []).join(", ") || "none")}</p><p>${esc(evaluation.explanation || "")}${evaluation.missing_evidence?.length ? ` Missing evidence: ${esc(evaluation.missing_evidence.join(", "))}.` : ""}</p>` : event.data?.explanation ? `<p>${esc(event.data.explanation)}</p>` : ""}${event.data?.comment ? `<p>${esc(event.data.comment)}</p>` : ""}${event.data?.action ? `<p>Action: ${esc(event.data.action)}</p>` : ""}</li>`; }).join("")}</ol>` : `<p class="muted">No complaint processing events</p>`}` : "";
+      $("request-detail").innerHTML = `<h3>${esc(detail.request.title || detail.request.id)}</h3><p>${esc(detail.request.status)} · ${esc(detail.request.amount)} ${esc(detail.request.currency)} · ${esc(detail.request.vendor)}</p>${complaintHistory}${sections.map(view).join("")}`;
       const canAudit = hasRole("admin", "auditor");
       $("audit-card").style.display = canAudit ? "block" : "none";
       if (canAudit) {
@@ -189,9 +209,9 @@
     const admin = hasRole("admin");
     for (const id of ["nav-users", "nav-policies", "nav-documents", "nav-integrations"]) $(id).hidden = !admin;
     if (!admin) { tenantUsers = []; return tenantUsers; }
-    const [organization, users, invitations, policies, documents, integrations] = await Promise.all([
+    const [organization, users, invitations, policies, complaintPolicies, documents, integrations] = await Promise.all([
       api("/api/v1/admin/organization"), api("/api/v1/admin/users"), api("/api/v1/admin/users/invitations"),
-      api("/api/v1/policies/purchase"), api("/api/v1/knowledge/documents"), api("/api/v1/integrations"),
+      api("/api/v1/policies/purchase"), api("/api/v1/policies/complaints"), api("/api/v1/knowledge/documents"), api("/api/v1/integrations"),
     ]);
     tenantUsers = users;
     $("organization-name").value = organization.name;
@@ -200,6 +220,7 @@
     $("tenant-name-display").textContent = organization.name;
     $("users-list").innerHTML = users.map(user => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(user.email)} ${user.id === profile.id ? `<span class="badge info">You</span>` : ""}</div><div class="list-row-meta"><span class="status ${esc(user.status)}">${esc(user.status)}</span> · ${esc(user.roles.join(", ") || "employee")}</div></div><div class="inline-actions">${user.id !== profile.id ? `<select data-roles="${esc(user.id)}" aria-label="Roles for ${esc(user.email)}"><option value="employee">employee</option><option value="approver">approver</option><option value="decision_evaluator">decision_evaluator</option><option value="auditor">auditor</option><option value="admin">admin</option></select><button class="secondary" data-save-roles="${esc(user.id)}">Save role</button><button class="${user.status === "active" ? "danger" : "secondary"}" data-user-status="${esc(user.id)}" data-status="${user.status === "active" ? "suspended" : "active"}">${user.status === "active" ? "Suspend" : "Activate"}</button>` : ""}</div></div>`).join("") || `<div class="empty-state"><strong>No users found</strong>Invite a teammate to get started.</div>`;
     $("policies-list").innerHTML = policies.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)}</div><div class="list-row-meta"><span class="status ${p.active ? "active" : "draft"}">${p.active ? "Active" : "Draft / inactive"}</span> · Effective ${esc(p.effective_at || "not scheduled")}</div></div><div class="inline-actions">${p.active ? `<button class="secondary" data-policy-action="deactivate" data-policy="${esc(p.id)}">Deactivate</button>` : `<button data-policy-action="activate" data-policy="${esc(p.id)}">Activate</button>`}</div></div>`).join("") || `<div class="empty-state"><strong>No purchase policies</strong>Create a structured policy draft before evaluating requests.</div>`;
+    $("complaint-policies-list").innerHTML = complaintPolicies.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)} · ${p.active ? "Active" : "Draft / inactive"}</div><div class="list-row-meta">${(p.rules.rules || []).length} executable rule(s) · Default: ${esc(p.rules.default_outcome)} · Review roles: ${esc((p.rules.default_required_reviewer_roles || []).join(", "))}</div></div><div class="inline-actions">${p.active ? `<button class="secondary" data-complaint-policy-action="deactivate" data-policy="${esc(p.id)}">Deactivate</button>` : `<button data-complaint-policy-action="activate" data-policy="${esc(p.id)}">Activate</button>`}</div></div>`).join("") || `<div class="empty-state"><strong>No complaint policies</strong>Save and activate a tenant policy to process complaints.</div>`;
     $("documents-list").innerHTML = documents.map(d => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(d.title)}</div><div class="list-row-meta">Version ${esc(d.version)} · <span class="status ${esc(d.status)}">${esc(d.status)}</span></div></div><button class="danger" data-document-delete="${esc(d.id)}">Delete</button></div>`).join("") || `<div class="empty-state"><strong>No knowledge documents</strong>Upload a TXT or text PDF document to begin processing.</div>`;
     $("integrations-list").innerHTML = integrations.map(i => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(i.name)}</div><div class="list-row-meta"><span class="status ${esc(i.status)}">${esc(i.status)}</span> · PostgreSQL configuration</div></div><div class="inline-actions"><button class="secondary" data-integration-test="${esc(i.id)}">Test</button><button class="secondary" data-integration-preview="${esc(i.id)}">Preview</button></div></div>`).join("") || `<div class="empty-state"><strong>No integration configurations</strong>Credentials are resolved server-side by secret reference.</div>`;
     document.querySelectorAll("[data-save-roles]").forEach(button => button.onclick = async () => {
@@ -213,6 +234,10 @@
     });
     document.querySelectorAll("[data-policy-action]").forEach(button => button.onclick = async () => {
       try { await api(`/api/v1/policies/purchase/${button.dataset.policy}/${button.dataset.policyAction}`, button.dataset.policyAction === "activate" ? json({}) : { method: "POST" }); await loadAdmin(); }
+      catch (error) { $("error").textContent = error.message; }
+    });
+    document.querySelectorAll("[data-complaint-policy-action]").forEach(button => button.onclick = async () => {
+      try { await api(`/api/v1/policies/complaints/${encodeURIComponent(button.dataset.policy)}/${button.dataset.complaintPolicyAction}`, { method: "POST" }); await loadAdmin(); }
       catch (error) { $("error").textContent = error.message; }
     });
     document.querySelectorAll("[data-document-delete]").forEach(button => button.onclick = async () => {
@@ -363,13 +388,35 @@
   });
   $("logout").addEventListener("click", () => { token = null; profile = null; selectedRequestId = null; $("app").style.display = "none"; $("login").style.display = "grid"; $("identity").textContent = ""; $("tenant-name-display").textContent = "Your workspace"; });
   const updateRequestForm = () => {
-    const isPurchase = $("request-type").value === "purchase_request";
+    const requestType = $("request-type").value;
+    const isPurchase = requestType === "purchase_request";
     $("purchase-fields").hidden = !isPurchase;
+    $("category-fields").hidden = isPurchase;
+    $("request-category-details").required = !isPurchase;
+    const needsMoney = ["financial_transaction", "vendor_invoice"].includes(requestType);
+    $("category-amount-fields").hidden = !needsMoney;
+    $("category-amount").required = needsMoney;
+    $("category-currency").required = needsMoney;
     $("request-amount").required = isPurchase;
     $("request-currency").required = isPurchase;
+    const examples = {
+      customer_complaint: { customer_reference: "customer-123", product_or_service: "Example product", severity: "normal", customer_impact: 2, evidence: [] },
+      financial_transaction: { transaction_reference: "txn-123", counterparty: "Example counterparty" },
+      employee_request: { request_kind: "leave", start_date: "2026-12-20", end_date: "2026-12-21" },
+      vendor_invoice: { vendor_id: "vendor-123", invoice_number: "INV-123", invoice_date: "2026-12-01" },
+      operational_issue: { affected_service: "example-service", severity: "medium" },
+    };
+    if (!isPurchase) $("request-category-details").value = JSON.stringify(examples[requestType], null, 2);
+    const hints = {
+      customer_complaint: "Required: customer_reference and product_or_service. Optional: severity (normal/high/critical), customer_impact (0–5), and evidence labels declared by the submitter.",
+      financial_transaction: "Required: transaction_reference, counterparty, positive amount, and three-letter currency. This records and flags transactions; it never releases payment.",
+      employee_request: "Required: request_kind. Use leave with start_date/end_date, or system_access with requested_resource.",
+      vendor_invoice: "Required: vendor_id, invoice_number, invoice_date, positive amount, and three-letter currency.",
+      operational_issue: "Required: affected_service and severity (low, medium, high, critical).",
+    };
     $("request-type-hint").textContent = isPurchase
       ? "Purchase requests can be sent through the current ML, knowledge, decision, approval, and mock-action stages."
-      : "This category is accepted and stored as a tenant-scoped request. Its category-specific analysis, decision policy, and automation workflow are not implemented yet.";
+      : hints[requestType];
   };
   $("request-type").addEventListener("change", updateRequestForm);
   updateRequestForm();
@@ -382,6 +429,12 @@
         payload.amount = Number($("request-amount").value);
         payload.currency = $("request-currency").value;
         payload.vendor = $("request-vendor").value;
+      } else {
+        payload.category_details = JSON.parse($("request-category-details").value);
+        if (["financial_transaction", "vendor_invoice"].includes(requestType)) {
+          payload.amount = Number($("category-amount").value);
+          payload.currency = $("category-currency").value;
+        }
       }
       const created = await api("/api/v1/requests", json({ request_type: requestType, payload }));
       if (created.workflow_support === "purchase_request") {
@@ -428,6 +481,23 @@
       await api("/api/v1/policies/purchase", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: $("policy-version").value, rules, activate: false }) });
       await loadAdmin();
     } catch (error) { $("error").textContent = error instanceof SyntaxError ? "Policy rules must be valid JSON." : error.message; }
+  });
+  $("complaint-policy-rules").value = JSON.stringify({
+    default_outcome: "require_human_review",
+    default_required_reviewer_roles: ["approver"],
+    default_allowed_resolution_actions: ["close_with_response", "escalate"],
+    rules: [
+      { id: "critical_safety_escalation", when: { priorities: ["critical"] }, outcome: "escalate", required_reviewer_roles: ["approver"], allowed_resolution_actions: ["escalate"], explanation: "Critical complaints must be escalated." },
+      { id: "high_product_evidence", when: { categories: ["product_quality"], priorities: ["high"] }, outcome: "require_human_review", required_reviewer_roles: ["approver"], allowed_resolution_actions: ["close_with_response", "escalate"], required_evidence: ["receipt", "product_photo"], explanation: "High priority product complaints require proof before resolution." },
+    ],
+  }, null, 2);
+  $("complaint-policy-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    try {
+      const rules = JSON.parse($("complaint-policy-rules").value);
+      await api("/api/v1/policies/complaints", json({ version: $("complaint-policy-version").value, rules }));
+      await loadAdmin();
+    } catch (error) { $("error").textContent = error instanceof SyntaxError ? "Complaint policy must be valid JSON." : error.message; }
   });
   $("document-form").addEventListener("submit", async event => {
     event.preventDefault(); const form = new FormData(); form.append("title", $("document-title").value); form.append("version", $("document-version").value); form.append("file", $("document-file").files[0]);

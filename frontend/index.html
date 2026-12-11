@@ -94,6 +94,8 @@
                 <label for="request-description">Business purpose</label><textarea id="request-description" maxlength="5000" placeholder="Describe the business need and expected outcome" required></textarea>
                 <div id="purchase-fields"><div class="form-grid"><div><label for="request-amount">Amount</label><input id="request-amount" type="number" min="0.01" max="1000000000000" step="0.01" placeholder="0.00" required></div><div><label for="request-currency">Currency</label><input id="request-currency" value="USD" pattern="[A-Za-z]{3}" required></div></div>
                 <label for="request-vendor">Vendor <span class="muted">· optional</span></label><input id="request-vendor" maxlength="200" placeholder="Vendor or supplier name"></div>
+                <div id="category-fields" hidden><label for="request-category-details">Category details (JSON)</label><textarea id="request-category-details" rows="5" required></textarea><p class="field-hint">Required fields depend on the selected category. Use the example shown below.</p></div>
+                <div id="category-amount-fields" class="form-grid" hidden><div><label for="category-amount">Amount</label><input id="category-amount" type="number" min="0.01" max="1000000000000" step="0.01"></div><div><label for="category-currency">Currency</label><input id="category-currency" value="USD" pattern="[A-Za-z]{3}"></div></div>
                 <p id="request-type-hint" class="field-hint" role="status" aria-live="polite"></p>
                 <div class="form-actions"><button type="submit">Submit request <span aria-hidden="true">→</span></button></div>
               </form>
@@ -161,6 +163,15 @@
                 <div class="form-actions"><button>Save policy draft</button></div>
               </form>
               <div id="policies-list" class="list-stack" style="margin-top:20px"></div>
+              <hr>
+              <div class="card-header"><div><h3 id="complaint-policy-heading">Customer complaint policies</h3><p>Tenant-owned executable rules are evaluated in order. A complaint policy never grants a user a role or permission.</p></div><span class="badge warning">Fail closed</span></div>
+              <form id="complaint-policy-form">
+                <div class="form-grid"><div><label for="complaint-policy-version">Policy version</label><input id="complaint-policy-version" maxlength="40" placeholder="v1" required></div></div>
+                <label for="complaint-policy-rules">Structured rules (JSON)</label><textarea id="complaint-policy-rules" rows="16" required aria-describedby="complaint-policy-help"></textarea>
+                <p id="complaint-policy-help" class="field-hint">Rules may match category, priority/severity, product or service, customer impact (0–5), and required evidence. Evidence labels are submitter declarations; this version does not verify uploaded proof. Outcomes: allow_internal_processing, require_human_review, escalate, reject, request_information, block_resolution. Reviewer roles are limited to existing admin/approver roles.</p>
+                <div class="form-actions"><button>Save complaint policy draft</button></div>
+              </form>
+              <div id="complaint-policies-list" class="list-stack" style="margin-top:20px"></div>
             </section>
             <section id="documents-card" class="card span-6" data-view-panel="documents" hidden aria-labelledby="documents-heading">
               <div class="card-header"><div><h2 id="documents-heading">Knowledge documents</h2><p>Upload a tenant policy or reference document for processing.</p></div></div>
@@ -218,6 +229,6 @@
     document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
     document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
   </script>
-  <script src="/dashboard/app.js?v=20261211-1" defer></script>
+  <script src="/dashboard/app.js?v=20261212-complaint-policy" defer></script>
 </body>
 </html>

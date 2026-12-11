@@ -3,6 +3,7 @@ import math
 import re
 from typing import Any
 from uuid import uuid4
+from datetime import date
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,6 +16,79 @@ from backend.app.models import BusinessRequest, RequestEvent, RequestStatus, Use
 
 
 router = APIRouter(prefix="/api/v1", tags=["Requests"])
+
+CATEGORY_REQUIRED_FIELDS = {
+    "customer_complaint": ("customer_reference", "product_or_service"),
+    "financial_transaction": ("transaction_reference", "counterparty"),
+    "employee_request": ("request_kind",),
+    "vendor_invoice": ("vendor_id", "invoice_number", "invoice_date"),
+    "operational_issue": ("affected_service", "severity"),
+}
+
+
+def _validate_category_details(request_type: str, payload: dict) -> None:
+    if request_type == "purchase_request":
+        return
+    details = payload.get("category_details")
+    if not isinstance(details, dict):
+        raise ValueError("payload.category_details must be an object")
+    required = CATEGORY_REQUIRED_FIELDS[request_type]
+    missing = [
+        name for name in required
+        if not isinstance(details.get(name), str) or not details[name].strip()
+    ]
+    if missing:
+        raise ValueError(
+            "payload.category_details requires: " + ", ".join(missing)
+        )
+    if request_type == "customer_complaint":
+        impact = details.get("customer_impact")
+        if impact is not None and (
+            isinstance(impact, bool) or not isinstance(impact, (int, float))
+            or not math.isfinite(float(impact)) or not 0 <= float(impact) <= 5
+        ):
+            raise ValueError("customer_impact must be a number from 0 to 5")
+        severity = details.get("severity")
+        if severity is not None and severity not in {"normal", "high", "critical"}:
+            raise ValueError("complaint severity must be normal, high, or critical")
+        evidence = details.get("evidence", [])
+        if (not isinstance(evidence, list) or len(evidence) > 30
+                or any(not isinstance(item, str) or not item.strip() or len(item) > 80 for item in evidence)):
+            raise ValueError("evidence must be a list of at most 30 non-empty labels")
+        if len({item.strip().casefold() for item in evidence}) != len(evidence):
+            raise ValueError("evidence labels must be unique")
+    if request_type == "financial_transaction" or request_type == "vendor_invoice":
+        amount = payload.get("amount")
+        if (isinstance(amount, bool) or not isinstance(amount, (int, float))
+                or not math.isfinite(float(amount)) or not 0 < float(amount) <= 1e12):
+            raise ValueError("payload.amount must be a positive finite number")
+        currency = payload.get("currency")
+        if not isinstance(currency, str) or not re.fullmatch(r"[A-Za-z]{3}", currency):
+            raise ValueError("payload.currency must be a three-letter code")
+        payload["currency"] = currency.upper()
+    if request_type == "employee_request":
+        kind = details["request_kind"]
+        if kind not in {"leave", "system_access"}:
+            raise ValueError("request_kind must be leave or system_access")
+        if kind == "system_access" and not details.get("requested_resource"):
+            raise ValueError("system_access requests require requested_resource")
+        if kind == "leave":
+            for field in ("start_date", "end_date"):
+                try:
+                    date.fromisoformat(details[field])
+                except (KeyError, TypeError, ValueError) as error:
+                    raise ValueError(f"leave requests require ISO {field}") from error
+            if details["end_date"] < details["start_date"]:
+                raise ValueError("end_date must not precede start_date")
+    if request_type == "vendor_invoice":
+        try:
+            date.fromisoformat(details["invoice_date"])
+        except (TypeError, ValueError) as error:
+            raise ValueError("invoice_date must be an ISO date") from error
+    if request_type == "operational_issue" and details["severity"] not in {
+        "low", "medium", "high", "critical"
+    }:
+        raise ValueError("severity must be low, medium, high, or critical")
 
 
 class RequestCreate(BaseModel):
@@ -30,6 +104,7 @@ class RequestCreate(BaseModel):
         except ValueError as error:
             raise ValueError(str(error)) from error
         self.request_type = request_type
+        _validate_category_details(request_type, self.payload)
 
         title = self.payload.get("title")
         description = self.payload.get("description")

@@ -23,6 +23,7 @@ from backend.app.models import (
     Policy,
     RequestEvent,
     RequestStatus,
+    Role,
     Tenant,
     User,
     WorkflowRun,
@@ -41,6 +42,12 @@ PURCHASE_POLICY_DEFAULTS = {
     "approval_due_hours": 72,
     "approval_roles": ["admin", "approver"],
 }
+COMPLAINT_POLICY_OUTCOMES = {
+    "allow_internal_processing", "require_human_review", "escalate",
+    "reject", "request_information", "block_resolution",
+}
+COMPLAINT_RESOLUTION_ACTIONS = {"close_with_response", "escalate"}
+COMPLAINT_REVIEW_ROLES = {"admin", "approver"}
 
 
 class DecisionNotFound(LookupError):
@@ -279,6 +286,247 @@ def validate_purchase_policy(rules: dict) -> dict:
         "reject_policy_conflicts": reject_conflicts,
         "approval_due_hours": due_hours,
         "approval_roles": normalized_roles,
+    }
+
+
+def validate_complaint_policy(db: Session, rules: dict) -> dict:
+    """Validate the versioned, tenant-authored complaint rule document."""
+    if not isinstance(rules, dict):
+        raise DecisionConflict("Complaint policy rules must be a JSON object")
+    allowed = {
+        "default_outcome", "default_required_reviewer_roles",
+        "default_allowed_resolution_actions", "rules",
+    }
+    if (set(rules) - allowed or not isinstance(rules.get("rules"), list)
+            or len(rules.get("rules", [])) > 100):
+        raise DecisionConflict("Complaint policy has unsupported or missing fields")
+
+    def role_names(value, field, *, required):
+        if (not isinstance(value, list) or (required and not value)
+                or any(not isinstance(role, str) or not role.strip() or len(role) > 80 for role in value)):
+            raise DecisionConflict(f"{field} must be a list of valid role names")
+        values = [role.strip() for role in value]
+        if len(set(values)) != len(values):
+            raise DecisionConflict(f"{field} must not contain duplicates")
+        if not set(values).issubset(COMPLAINT_REVIEW_ROLES):
+            raise DecisionConflict(f"{field} may contain only admin and approver roles")
+        known = set(db.scalars(select(Role.name).where(Role.name.in_(values))).all()) if values else set()
+        if known != set(values):
+            raise DecisionConflict(f"{field} references a role that does not exist")
+        return values
+
+    def actions(value, field):
+        if (not isinstance(value, list)
+                or any(not isinstance(item, str) or item not in COMPLAINT_RESOLUTION_ACTIONS for item in value)
+                or len(set(value)) != len(value)):
+            raise DecisionConflict(f"{field} contains an unsupported resolution action")
+        return list(value)
+
+    default_outcome = rules.get("default_outcome")
+    if not isinstance(default_outcome, str) or default_outcome not in COMPLAINT_POLICY_OUTCOMES:
+        raise DecisionConflict("default_outcome is unsupported")
+    default_roles = role_names(rules.get("default_required_reviewer_roles"), "default_required_reviewer_roles", required=True)
+    default_actions = actions(rules.get("default_allowed_resolution_actions"), "default_allowed_resolution_actions")
+    if default_outcome in {"reject", "request_information", "block_resolution"} and default_actions:
+        raise DecisionConflict("Reject, request_information, and block_resolution defaults cannot allow resolution actions")
+    normalized_rules = []
+    identifiers = set()
+    when_fields = {"categories", "priorities", "product_or_service", "customer_impact_min", "customer_impact_max", "severities"}
+    category_values = {"product_quality", "billing", "delivery", "service"}
+    priority_values = {"normal", "high", "critical"}
+    for rule in rules["rules"]:
+        fields = {"id", "when", "outcome", "required_reviewer_roles", "allowed_resolution_actions", "required_evidence", "explanation"}
+        if not isinstance(rule, dict) or set(rule) - fields or not {"id", "when", "outcome"}.issubset(rule):
+            raise DecisionConflict("Each complaint rule requires id, when, and outcome")
+        rule_id = rule["id"]
+        if not isinstance(rule_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", rule_id) or rule_id in identifiers:
+            raise DecisionConflict("Complaint rule ids must be unique simple identifiers")
+        identifiers.add(rule_id)
+        when = rule["when"]
+        if not isinstance(when, dict) or set(when) - when_fields:
+            raise DecisionConflict(f"Rule {rule_id} has unsupported match conditions")
+        normalized_when = {}
+        for key, allowed_values in (("categories", category_values), ("priorities", priority_values), ("severities", priority_values)):
+            if key in when:
+                value = when[key]
+                if not isinstance(value, list) or not value or len(value) > 20 or any(not isinstance(item, str) or item not in allowed_values for item in value):
+                    raise DecisionConflict(f"Rule {rule_id} has invalid {key}")
+                normalized_when[key] = list(dict.fromkeys(value))
+        if "product_or_service" in when:
+            products = when["product_or_service"]
+            if not isinstance(products, list) or not products or len(products) > 50 or any(not isinstance(item, str) or not item.strip() or len(item) > 200 for item in products):
+                raise DecisionConflict(f"Rule {rule_id} has invalid product_or_service")
+            normalized_when["product_or_service"] = [item.strip().casefold() for item in products]
+        for key in ("customer_impact_min", "customer_impact_max"):
+            if key in when:
+                value = when[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or not 0 <= float(value) <= 5:
+                    raise DecisionConflict(f"Rule {rule_id} {key} must be between 0 and 5")
+                normalized_when[key] = float(value)
+        if ("customer_impact_min" in normalized_when and "customer_impact_max" in normalized_when
+                and normalized_when["customer_impact_min"] > normalized_when["customer_impact_max"]):
+            raise DecisionConflict(f"Rule {rule_id} customer impact range is inverted")
+        outcome = rule["outcome"]
+        if not isinstance(outcome, str) or outcome not in COMPLAINT_POLICY_OUTCOMES:
+            raise DecisionConflict(f"Rule {rule_id} has an unsupported outcome")
+        reviewer_roles = role_names(rule.get("required_reviewer_roles", default_roles), f"Rule {rule_id} required_reviewer_roles", required=True)
+        allowed_actions = actions(rule.get("allowed_resolution_actions", default_actions), f"Rule {rule_id} allowed_resolution_actions")
+        if outcome in {"reject", "request_information", "block_resolution"} and allowed_actions:
+            raise DecisionConflict(f"Rule {rule_id} cannot allow resolution actions for its outcome")
+        evidence = rule.get("required_evidence", [])
+        if not isinstance(evidence, list) or len(evidence) > 30 or any(not isinstance(item, str) or not item.strip() or len(item) > 80 for item in evidence):
+            raise DecisionConflict(f"Rule {rule_id} required_evidence must be a list of evidence labels")
+        explanation = rule.get("explanation", "")
+        if not isinstance(explanation, str) or len(explanation) > 500:
+            raise DecisionConflict(f"Rule {rule_id} explanation must be at most 500 characters")
+        normalized_rules.append({
+            "id": rule_id, "when": normalized_when, "outcome": outcome,
+            "required_reviewer_roles": reviewer_roles,
+            "allowed_resolution_actions": allowed_actions,
+            "required_evidence": list(dict.fromkeys(item.strip() for item in evidence)),
+            "explanation": explanation.strip(),
+        })
+    return {
+        "default_outcome": default_outcome,
+        "default_required_reviewer_roles": default_roles,
+        "default_allowed_resolution_actions": default_actions,
+        "rules": normalized_rules,
+    }
+
+
+def upsert_complaint_policy(db: Session, tenant_id: UUID, actor_user_id: UUID, rules: dict, version: str) -> Policy:
+    _require_tenant_admin(db, tenant_id, actor_user_id)
+    version = version.strip()
+    if POLICY_VERSION_PATTERN.fullmatch(version) is None or len(version) > 40:
+        raise DecisionConflict("Policy version must use v<major> or v<major>.<minor>")
+    normalized = validate_complaint_policy(db, rules)
+    existing = db.scalar(select(Policy).where(
+        Policy.tenant_id == tenant_id, Policy.policy_type == "customer_complaint", Policy.version == version,
+    ))
+    if existing:
+        if existing.rules != normalized:
+            raise DecisionConflict("An immutable complaint policy version cannot be changed")
+        return existing
+    policy = Policy(tenant_id=tenant_id, policy_type="customer_complaint", version=version,
+                    rules=normalized, active=False, effective_at=_utcnow())
+    db.add(policy)
+    db.flush()
+    _audit(db, tenant_id, actor_user_id, "policy", policy.id, "complaint_policy_created",
+           {"policy_type": "customer_complaint", "version": version})
+    db.commit()
+    db.refresh(policy)
+    return policy
+
+
+def _require_tenant_admin(db: Session, tenant_id: UUID, actor_user_id: UUID) -> Tenant:
+    tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id, Tenant.status == "active").with_for_update())
+    actor = db.scalar(select(User).where(User.id == actor_user_id, User.tenant_id == tenant_id, User.status == "active"))
+    if tenant is None or actor is None:
+        raise DecisionForbidden("Actor or tenant is inactive")
+    if "admin" not in set(get_user_roles(db, actor_user_id, tenant_id)):
+        raise DecisionForbidden("Tenant admin role is required")
+    return tenant
+
+
+def activate_complaint_policy(db: Session, tenant_id: UUID, actor_user_id: UUID, policy_id: UUID) -> Policy:
+    tenant = _require_tenant_admin(db, tenant_id, actor_user_id)
+    policy = db.scalar(select(Policy).where(Policy.tenant_id == tenant.id, Policy.id == policy_id,
+                                         Policy.policy_type == "customer_complaint").with_for_update())
+    if policy is None:
+        raise DecisionNotFound("Complaint policy not found")
+    policy.rules = validate_complaint_policy(db, policy.rules)
+    now = _utcnow()
+    if policy.expires_at is not None and policy.expires_at <= now:
+        raise DecisionConflict("Expired complaint policy cannot be activated")
+    active = db.scalar(select(Policy).where(
+        Policy.tenant_id == tenant_id, Policy.policy_type == "customer_complaint",
+        Policy.active.is_(True), Policy.id != policy.id,
+    ).with_for_update())
+    if active:
+        active.active = False
+        active.deactivated_at = now
+        _audit(db, tenant_id, actor_user_id, "policy", active.id, "complaint_policy_superseded",
+               {"policy_type": "customer_complaint", "version": active.version, "replacement": policy.version})
+        db.flush()
+    policy.active = True
+    policy.activated_at = now
+    policy.deactivated_at = None
+    _audit(db, tenant_id, actor_user_id, "policy", policy.id, "complaint_policy_activated",
+           {"policy_type": "customer_complaint", "version": policy.version})
+    db.commit()
+    db.refresh(policy)
+    return policy
+
+
+def deactivate_complaint_policy(db: Session, tenant_id: UUID, actor_user_id: UUID, policy_id: UUID) -> Policy:
+    _require_tenant_admin(db, tenant_id, actor_user_id)
+    policy = db.scalar(select(Policy).where(Policy.tenant_id == tenant_id, Policy.id == policy_id,
+                                            Policy.policy_type == "customer_complaint").with_for_update())
+    if policy is None:
+        raise DecisionNotFound("Complaint policy not found")
+    policy.active = False
+    policy.deactivated_at = _utcnow()
+    _audit(db, tenant_id, actor_user_id, "policy", policy.id, "complaint_policy_deactivated",
+           {"policy_type": "customer_complaint", "version": policy.version})
+    db.commit()
+    db.refresh(policy)
+    return policy
+
+
+def list_complaint_policies(db: Session, tenant_id: UUID) -> list[Policy]:
+    return list(db.scalars(select(Policy).where(
+        Policy.tenant_id == tenant_id, Policy.policy_type == "customer_complaint",
+    ).order_by(Policy.created_at.desc(), Policy.version.desc())).all())
+
+
+def evaluate_complaint_policy(db: Session, tenant_id: UUID, context: dict) -> dict:
+    now = _utcnow()
+    policy = db.scalar(select(Policy).where(
+        Policy.tenant_id == tenant_id,
+        Policy.policy_type == "customer_complaint",
+        Policy.active.is_(True),
+        Policy.effective_at <= now,
+        (Policy.expires_at.is_(None)) | (Policy.expires_at > now),
+    ))
+    if policy is None:
+        raise DecisionConflict("No effective active customer complaint policy exists")
+    rules = validate_complaint_policy(db, policy.rules)
+    details = context.get("category_details") or {}
+    product = str(details.get("product_or_service", "")).strip().casefold()
+    impact = details.get("customer_impact")
+    severity = str(details.get("severity", context.get("priority", "normal"))).lower()
+    supplied_evidence = {str(item).strip().casefold() for item in details.get("evidence", []) if isinstance(item, str)}
+
+    def matches(when):
+        if "categories" in when and context["classification"] not in when["categories"]: return False
+        if "priorities" in when and context["priority"] not in when["priorities"]: return False
+        if "severities" in when and severity not in when["severities"]: return False
+        if "product_or_service" in when and product not in when["product_or_service"]: return False
+        if "customer_impact_min" in when and (impact is None or float(impact) < when["customer_impact_min"]): return False
+        if "customer_impact_max" in when and (impact is None or float(impact) > when["customer_impact_max"]): return False
+        return True
+
+    matched = next((rule for rule in rules["rules"] if matches(rule["when"])), None)
+    outcome = matched["outcome"] if matched else rules["default_outcome"]
+    reviewer_roles = matched["required_reviewer_roles"] if matched else rules["default_required_reviewer_roles"]
+    allowed_actions = matched["allowed_resolution_actions"] if matched else rules["default_allowed_resolution_actions"]
+    required_evidence = matched["required_evidence"] if matched else []
+    missing_evidence = [item for item in required_evidence if item.casefold() not in supplied_evidence]
+    if missing_evidence and outcome not in {"reject", "block_resolution"}:
+        outcome = "request_information"
+        allowed_actions = []
+    explanation = (matched["explanation"] if matched and matched["explanation"] else
+                   f"Matched rule {matched['id']}." if matched else "No condition matched; applied tenant policy default.")
+    if missing_evidence:
+        explanation += " Missing required evidence: " + ", ".join(missing_evidence) + "."
+    return {
+        "policy_id": str(policy.id), "policy_version": policy.version,
+        "matched_rule_id": matched["id"] if matched else None,
+        "outcome": outcome, "requires_human_review": outcome != "allow_internal_processing",
+        "required_reviewer_roles": reviewer_roles,
+        "allowed_resolution_actions": allowed_actions,
+        "required_evidence": required_evidence, "missing_evidence": missing_evidence,
+        "explanation": explanation,
     }
 
 

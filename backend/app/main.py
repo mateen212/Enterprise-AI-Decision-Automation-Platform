@@ -24,6 +24,7 @@ from backend.app.api.routes.monitoring import router as monitoring_router
 from backend.app.api.routes.dashboard import router as dashboard_router
 from backend.app.api.routes.platform_admin import router as platform_admin_router
 from backend.app.api.routes.tenant_admin import router as tenant_admin_router
+from backend.app.api.routes.complaints import router as complaints_router
 from backend.app.audit.context import reset_correlation_id, set_correlation_id
 from backend.app.monitoring.metrics import record_request
 
@@ -100,6 +101,7 @@ app.include_router(monitoring_router)
 app.include_router(dashboard_router)
 app.include_router(platform_admin_router)
 app.include_router(tenant_admin_router)
+app.include_router(complaints_router)
 
 frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
 if frontend_dir.is_dir():

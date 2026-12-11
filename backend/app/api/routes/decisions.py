@@ -20,6 +20,10 @@ from backend.app.decisions.service import (
     escalate_approval,
     cancel_approval,
     list_purchase_policies,
+    upsert_complaint_policy,
+    activate_complaint_policy,
+    deactivate_complaint_policy,
+    list_complaint_policies,
 )
 from datetime import datetime
 from backend.app.db.session import get_db
@@ -49,6 +53,12 @@ class PolicyActivate(BaseModel):
 
     effective_at: datetime | None = None
     expires_at: datetime | None = None
+
+
+class ComplaintPolicyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(min_length=1, max_length=40)
+    rules: dict
 
 
 class ApprovalAssignment(BaseModel):
@@ -207,6 +217,66 @@ def list_policies(
         _policy_response(policy)
         for policy in list_purchase_policies(db, tenant_id)
     ]
+
+
+@router.put("/policies/complaints")
+def configure_complaint_policy(
+    body: ComplaintPolicyCreate,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    try:
+        policy = upsert_complaint_policy(db, tenant_id, current_user.id, body.rules, body.version)
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except DecisionConflict as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return _policy_response(policy)
+
+
+@router.post("/policies/complaints/{policy_id}/activate")
+def activate_complaint_policy_route(
+    policy_id: UUID,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    try:
+        return _policy_response(activate_complaint_policy(db, tenant_id, current_user.id, policy_id))
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except DecisionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/policies/complaints/{policy_id}/deactivate")
+def deactivate_complaint_policy_route(
+    policy_id: UUID,
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    try:
+        return _policy_response(deactivate_complaint_policy(db, tenant_id, current_user.id, policy_id))
+    except DecisionForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except DecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@router.get("/policies/complaints")
+def complaint_policies(
+    current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    roles = set(get_user_roles(db, current_user.id, tenant_id))
+    if not roles.intersection({"admin", "decision_evaluator"}):
+        raise HTTPException(status_code=403, detail="Complaint policy access is restricted")
+    return [_policy_response(policy) for policy in list_complaint_policies(db, tenant_id)]
 
 
 @router.post("/decisions/purchase/{request_id}", status_code=201)
