@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
-from backend.app.knowledge.storage import LocalKnowledgeStorage
+from backend.app.knowledge.storage import KnowledgeStorage
 from backend.app.models import KnowledgeChunk, KnowledgeDocument
 
 
@@ -132,7 +132,7 @@ def ingest_document(
     version: str,
     filename: str,
     content: bytes,
-    storage: LocalKnowledgeStorage,
+    storage: KnowledgeStorage,
 ) -> KnowledgeDocument:
     if not title.strip() or not version.strip():
         raise DocumentProcessingError("Document title and version must not be blank")

@@ -23,7 +23,7 @@ flowchart LR
 
 ## Boundaries
 
-The workflow exposes an explicit run endpoint that performs validation and evidence steps, then leaves the request `ready_for_decision`. The caller separately evaluates the decision and separately invokes mock automation when authorized. This is a deliberately staged process in the present API, not a single orchestration transaction. Dashboard views data; it does not bypass service-level authorization. Integration adapters for real ERP, payments, or live LLM providers are not implemented.
+The request API accepts all six blueprint categories as tenant-scoped intake. Only purchase requests have the current workflow, decision, approval, and mock automation path; other categories remain submitted for intake and do not expose purchase actions. The purchase workflow exposes an explicit run endpoint that performs validation and evidence steps, then leaves the request `ready_for_decision`. The caller separately evaluates the decision and separately invokes mock automation when authorized. This is a deliberately staged process in the present API, not a single orchestration transaction. Dashboard views data; it does not bypass service-level authorization. Integration adapters for real ERP, payments, or live LLM providers are not implemented.
 
 ## Runtime and failure handling
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The platform supports a multi-tenant purchase-request decision process: intake, evidence gathering, deterministic policy evaluation, human review where required, and a mock purchase-order action. The initial implementation is a modular monolith for a controlled vertical slice, not a general-purpose autonomous procurement product.
+The platform target is one multi-tenant engine supporting six business request categories. The current implementation provides tenant-scoped intake for all six categories and a governed purchase-request vertical slice: evidence gathering, deterministic policy evaluation, human review where required, and mock purchase-order action. The other five categories remain intake-only until their domain validation, policies, decisions, and permitted actions are defined and implemented.
 
 ## Actors and authority
 
@@ -31,17 +31,18 @@ Modules 1–9 provide foundation through mock automation; Modules 10–12 add au
 
 ## Product scope from the master blueprint
 
-The shared platform targets six request categories: customer complaints, purchase requests, financial transactions, employee requests, vendor invoices, and operational issues. Reusing tenant identity, request storage, workflow state, deterministic authorization, audit, monitoring, and integration boundaries avoids six separate products with duplicated security and governance. Each category still needs its own validation, policy, evidence, and permitted actions. Only purchase requests form the current complete vertical slice; the other categories are stored/ingested in portions of the existing foundation and are not claimed as complete workflows.
+The shared platform targets six request categories: customer complaints, purchase requests, financial transactions, employee requests, vendor invoices, and operational issues. Reusing tenant identity, request storage, workflow state, deterministic authorization, audit, monitoring, and integration boundaries avoids six separate products with duplicated security and governance. Each category still needs its own validation, policy, evidence, and permitted actions. The API now accepts and tenant-scopes all six intake categories. Only purchase requests have a decision workflow; other categories are explicitly presented as intake-only and cannot start purchase decisions or automation.
 
 ## Functional requirements and current state
 
-- Tenant user can submit and inspect a purchase request: implemented.
+- Tenant user can submit and inspect all six request types using common title and description fields: implemented as intake, not as complete category workflows.
+- Purchase request intake additionally validates amount and currency and can enter its governed purchase workflow.
 - Workflow validates context and gathers prediction, tenant knowledge, and structured analysis: implemented, external/local Ollama availability is environment dependent.
 - Deterministic policy evaluation and human approval: implemented in separate API steps.
 - Authorized, idempotent mock purchase-order action and reconciliation: implemented with a known uncertain-action reconciliation limitation in the Module 9 documentation.
 - Append-oriented audit timeline and bounded HTTP metrics: implemented; centralized durable metrics and independent audit export are designed/deferred.
 - Verified feedback, reproducible candidate evaluation, independent promotion, explicit activation and rollback: implemented in service/API; quality governance thresholds need business approval.
-- Dashboard: implemented as a static same-origin MVP; user/role administration and tenant integrations are display-only or not surfaced.
+- Dashboard: implemented as a static same-origin MVP; category intake is surfaced, but non-purchase category-specific forms/workflows are not implemented. User/role administration and tenant integrations remain incomplete or not surfaced.
 
 ## Non-functional requirements
 

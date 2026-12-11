@@ -24,7 +24,11 @@ from backend.app.knowledge.service import (
     ingest_document,
     parse_document,
 )
-from backend.app.knowledge.storage import LocalKnowledgeStorage
+from backend.app.knowledge.storage import (
+    KnowledgeStorageUnavailable,
+    LocalKnowledgeStorage,
+    S3KnowledgeStorage,
+)
 from backend.app.llm.provider import LLMProviderError, OllamaProvider
 from backend.app.llm.service import (
     AnalysisUnavailable,
@@ -193,6 +197,54 @@ def test_training_examples_reject_unknown_fields_and_boolean_features():
         TrainingExample(features={"password": "no"}, label="low")
     with pytest.raises(ValueError):
         TrainingExample(features={"amount": True}, label="low")
+
+
+def test_s3_knowledge_storage_uses_opaque_tenant_scoped_keys():
+    class FakeS3Client:
+        def __init__(self):
+            self.calls = []
+
+        def put_object(self, **kwargs):
+            self.calls.append(("put", kwargs))
+
+        def delete_object(self, **kwargs):
+            self.calls.append(("delete", kwargs))
+
+    client = FakeS3Client()
+    storage = S3KnowledgeStorage(
+        "private-documents",
+        prefix="platform",
+        client=client,
+    )
+    tenant_a = uuid4()
+    tenant_b = uuid4()
+    document_id = uuid4()
+
+    storage.put(tenant_a, document_id, b"synthetic policy")
+    storage.delete(tenant_a, document_id)
+    storage.put(tenant_b, document_id, b"synthetic policy")
+
+    put_key_a = client.calls[0][1]["Key"]
+    delete_key_a = client.calls[1][1]["Key"]
+    put_key_b = client.calls[2][1]["Key"]
+    assert put_key_a == delete_key_a
+    assert put_key_a.startswith(f"platform/tenants/{tenant_a.hex}/knowledge/")
+    assert put_key_a.endswith(f"/{document_id.hex}.bin")
+    assert put_key_b.startswith(f"platform/tenants/{tenant_b.hex}/knowledge/")
+    assert put_key_a != put_key_b
+    assert "ACL" not in client.calls[0][1]
+    assert client.calls[0][1]["Body"] == b"synthetic policy"
+
+
+def test_s3_knowledge_storage_sanitizes_sdk_errors():
+    class BrokenS3Client:
+        def put_object(self, **kwargs):
+            raise RuntimeError("private sdk detail")
+
+    storage = S3KnowledgeStorage("private-documents", client=BrokenS3Client())
+    with pytest.raises(KnowledgeStorageUnavailable, match="write failed") as error:
+        storage.put(uuid4(), uuid4(), b"synthetic policy")
+    assert "private sdk detail" not in str(error.value)
 
 
 def test_purchase_intake_uses_the_canonical_type_and_rejects_tenant_input():

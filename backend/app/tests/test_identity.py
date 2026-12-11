@@ -96,6 +96,54 @@ def test_register_and_authenticated_profile(client):
     assert "admin" in profile_data["roles"]
 
 
+def test_authenticated_tenant_can_submit_all_six_request_categories(client):
+    registration = register_company(
+        client,
+        "Six Category Intake",
+        "six-category@example.com",
+        "StrongPassword123!",
+    )
+    headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
+    categories = {
+        "purchase_request": "purchase_request",
+        "customer complaint": "customer_complaint",
+        "financial_transaction": "financial_transaction",
+        "employee_request": "employee_request",
+        "vendor_invoice": "vendor_invoice",
+        "operational_issue": "operational_issue",
+    }
+
+    for request_type, expected_type in categories.items():
+        response = client.post(
+            "/api/v1/requests",
+            headers=headers,
+            json={
+                "request_type": request_type,
+                "payload": {
+                    "title": f"Synthetic {expected_type}",
+                    "description": "Synthetic intake acceptance record",
+                    **(
+                        {"amount": 125.50, "currency": "usd"}
+                        if expected_type == "purchase_request"
+                        else {}
+                    ),
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["request_type"] == expected_type
+        assert response.json()["status"] == "submitted"
+        assert response.json()["workflow_support"] == (
+            "purchase_request" if expected_type == "purchase_request" else "intake_only"
+        )
+
+    listed = client.get("/api/v1/dashboard/requests", headers=headers)
+    assert listed.status_code == 200
+    assert {row["request_type"] for row in listed.json()["items"]} == set(
+        categories.values()
+    )
+
+
 def test_login_requires_correct_tenant_and_password(client):
     registration = register_company(
         client,

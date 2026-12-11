@@ -36,7 +36,7 @@
     if ($("request-search").value.trim()) query.set("q", $("request-search").value.trim());
     if ($("request-status").value) query.set("status_value", $("request-status").value);
     const result = await api(`/api/v1/dashboard/requests?${query}`);
-    $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.title)}</td><td>${esc(row.amount)} ${esc(row.currency)}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}</span></td><td>${esc(date(row.created_at))}</td><td><div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a purchase request to start the workflow.</div>`;
+    $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Category</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.request_type.replaceAll("_", " "))}</td><td>${esc(row.title)}</td><td>${row.amount == null ? "—" : `${esc(row.amount)} ${esc(row.currency || "")}`}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}</span></td><td>${esc(date(row.created_at))}</td><td>${row.request_type === "purchase_request" ? `<div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div>` : `<span class="muted">Intake only</span>`}</td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a request to begin.</div>`;
     const analysisSelect = $("analysis-request");
     if (analysisSelect) analysisSelect.innerHTML = `<option value="">Select a request</option>${result.items.map(row => `<option value="${esc(row.id)}">${esc(row.title)} · ${esc(row.id.slice(0,8))}</option>`).join("")}`;
     document.querySelectorAll("[data-request]").forEach(button => button.addEventListener("click", () => loadRequestDetail(button.dataset.request)));
@@ -362,13 +362,35 @@
     } catch (error) { output.textContent = `Candidate training failed: ${error.message}`; }
   });
   $("logout").addEventListener("click", () => { token = null; profile = null; selectedRequestId = null; $("app").style.display = "none"; $("login").style.display = "grid"; $("identity").textContent = ""; $("tenant-name-display").textContent = "Your workspace"; });
+  const updateRequestForm = () => {
+    const isPurchase = $("request-type").value === "purchase_request";
+    $("purchase-fields").hidden = !isPurchase;
+    $("request-amount").required = isPurchase;
+    $("request-currency").required = isPurchase;
+    $("request-type-hint").textContent = isPurchase
+      ? "Purchase requests can be sent through the current ML, knowledge, decision, approval, and mock-action stages."
+      : "This category is accepted and stored as a tenant-scoped request. Its category-specific analysis, decision policy, and automation workflow are not implemented yet.";
+  };
+  $("request-type").addEventListener("change", updateRequestForm);
+  updateRequestForm();
   $("request-form").addEventListener("submit", async event => {
     event.preventDefault();
     try {
-      const created = await api("/api/v1/requests", json({ request_type: "purchase_request", payload: { title: $("request-title").value, description: $("request-description").value, amount: Number($("request-amount").value), currency: $("request-currency").value, vendor: $("request-vendor").value } }));
-      const workflow = await api(`/api/v1/workflows/purchase-requests/${encodeURIComponent(created.id)}`, json({}));
-      $("request-create-status").textContent = `Request ${created.id} created; workflow ${workflow.status || workflow.id}. Use the evaluator's decision action to continue.`;
-      event.target.reset(); await load();
+      const requestType = $("request-type").value;
+      const payload = { title: $("request-title").value, description: $("request-description").value };
+      if (requestType === "purchase_request") {
+        payload.amount = Number($("request-amount").value);
+        payload.currency = $("request-currency").value;
+        payload.vendor = $("request-vendor").value;
+      }
+      const created = await api("/api/v1/requests", json({ request_type: requestType, payload }));
+      if (created.workflow_support === "purchase_request") {
+        const workflow = await api(`/api/v1/workflows/purchase-requests/${encodeURIComponent(created.id)}`, json({}));
+        $("request-create-status").textContent = `Request ${created.id} created; workflow ${workflow.status || workflow.id}. Use the evaluator's decision action to continue.`;
+      } else {
+        $("request-create-status").textContent = `Request ${created.id} created as ${requestType.replaceAll("_", " ")}. It is stored for intake; its category workflow is not available yet.`;
+      }
+      event.target.reset(); updateRequestForm(); await load();
     } catch (error) { $("request-create-status").textContent = error.message; }
   });
   $("invite-user-form").addEventListener("submit", async event => {

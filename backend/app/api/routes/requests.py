@@ -17,20 +17,18 @@ from backend.app.models import BusinessRequest, RequestEvent, RequestStatus, Use
 router = APIRouter(prefix="/api/v1", tags=["Requests"])
 
 
-class PurchaseRequestCreate(BaseModel):
+class RequestCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_type: str = Field(min_length=1, max_length=80)
     payload: dict[str, Any] = Field(min_length=1, max_length=50)
 
     @model_validator(mode="after")
-    def validate_purchase(self):
+    def validate_request(self):
         try:
             request_type = canonical_request_type(self.request_type)
         except ValueError as error:
             raise ValueError(str(error)) from error
-        if request_type != "purchase_request":
-            raise ValueError("This request endpoint currently supports purchases only")
         self.request_type = request_type
 
         title = self.payload.get("title")
@@ -45,20 +43,23 @@ class PurchaseRequestCreate(BaseModel):
             raise ValueError("payload.description must contain 1-5000 characters")
 
         amount = self.payload.get("amount")
-        try:
-            numeric_amount = float(amount)
-        except (TypeError, ValueError, OverflowError) as error:
-            raise ValueError(
-                "payload.amount must be a positive finite number"
-            ) from error
-        if (
-            isinstance(amount, bool)
-            or not isinstance(amount, (int, float))
-            or not math.isfinite(numeric_amount)
-            or not 0 < numeric_amount <= 1e12
-        ):
-            raise ValueError("payload.amount must be a positive finite number")
+        if request_type == "purchase_request" or amount is not None:
+            try:
+                numeric_amount = float(amount)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(
+                    "payload.amount must be a positive finite number"
+                ) from error
+            if (
+                isinstance(amount, bool)
+                or not isinstance(amount, (int, float))
+                or not math.isfinite(numeric_amount)
+                or not 0 < numeric_amount <= 1e12
+            ):
+                raise ValueError("payload.amount must be a positive finite number")
         currency = self.payload.get("currency")
+        if request_type == "purchase_request" and currency is None:
+            raise ValueError("payload.currency is required for purchase requests")
         if currency is not None:
             if not isinstance(currency, str) or not re.fullmatch(
                 r"[A-Za-z]{3}",
@@ -83,9 +84,13 @@ class PurchaseRequestCreate(BaseModel):
         return self
 
 
+# Keep the previous schema name importable for callers and existing tests.
+PurchaseRequestCreate = RequestCreate
+
+
 @router.post("/requests", status_code=status.HTTP_201_CREATED)
-def create_purchase_request(
-    body: PurchaseRequestCreate,
+def create_business_request(
+    body: RequestCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -119,5 +124,9 @@ def create_purchase_request(
         "request_type": request.request_type,
         "status": request.status,
         "payload": request.payload,
+        "workflow_support": (
+            "purchase_request" if request.request_type == "purchase_request"
+            else "intake_only"
+        ),
         "created_at": request.created_at,
     }

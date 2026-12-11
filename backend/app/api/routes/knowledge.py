@@ -15,7 +15,7 @@ from backend.app.knowledge.service import (
     ingest_document,
     retrieve_chunks,
 )
-from backend.app.knowledge.storage import LocalKnowledgeStorage
+from backend.app.knowledge.storage import create_knowledge_storage
 from backend.app.models import KnowledgeChunk, KnowledgeDocument, User
 
 
@@ -29,8 +29,8 @@ class KnowledgeSearchRequest(BaseModel):
     limit: int = Field(default=5, ge=1, le=10)
 
 
-def _storage() -> LocalKnowledgeStorage:
-    return LocalKnowledgeStorage(get_settings().knowledge_storage_root)
+def _storage():
+    return create_knowledge_storage(get_settings())
 
 
 def _document_response(document: KnowledgeDocument) -> dict:

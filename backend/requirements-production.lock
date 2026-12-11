@@ -1,4 +1,5 @@
 # Generated with Python 3.13 from requirements.txt and CPU PyTorch on 2026-12-10.
+# Boto3 1.44.23 dependency pins were added from published metadata on 2026-12-11.
 # Regenerate deliberately when dependency changes are reviewed; versions are pinned,
 # but this file does not yet pin artifact hashes or support every CPU architecture.
 alembic==1.20.1
@@ -7,6 +8,8 @@ annotated-types==0.8.0
 anyio==4.16.0
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
+boto3==1.44.23
+botocore==1.44.23
 certifi==2026.11.20
 cffi==2.1.1
 click==8.5.1
@@ -26,6 +29,7 @@ huggingface_hub==2.7.0
 idna==3.21
 Jinja2==3.1.6
 joblib==1.6.0
+jmespath==1.1.0
 kernels==0.19.1
 Mako==1.4.3
 markdown-it-py==4.3.0
@@ -48,6 +52,7 @@ pydantic_core==2.50.5
 PyJWT==2.15.1
 pypdf==7.3.1
 python-dotenv==1.2.4
+python-dateutil==2.9.0.post0
 python-multipart==0.0.34
 PyYAML==6.0.4
 regex==2026.12.8
@@ -56,7 +61,9 @@ safetensors==0.8.0
 scikit-learn==1.10.0
 scipy==1.18.1
 sentence-transformers==6.3.0
+s3transfer==0.19.0
 setuptools==78.1.0
+six==1.17.0
 shellingham==1.5.4
 SQLAlchemy==2.1.10
 starlette==1.10.0
@@ -71,4 +78,5 @@ truststore==0.10.5
 typer==0.29.3
 typing-inspection==0.4.5
 typing_extensions==4.16.0
+urllib3==2.8.0
 uvicorn==0.55.0

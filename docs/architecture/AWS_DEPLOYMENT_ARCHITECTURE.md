@@ -27,7 +27,7 @@ Use separate development, staging, and production accounts or isolated environme
 
 - AWS RDS for PostgreSQL publishes supported extension versions by engine major; its current support matrix includes pgvector for PostgreSQL 17. Confirm the precise minor engine and extension version in the selected region and account before provisioning. [RDS extension matrix](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html)
 - Bedrock runtime is offered in `us-east-1`; model availability and inference-profile routing vary by model and region and must be checked for the selected model. [Bedrock regional endpoint availability](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html)
-- ECS/Fargate, ECR, S3, Secrets Manager, ALB, Route 53, ACM, and CloudWatch are candidate services, not currently configured resources. The current application uses local Ollama and local document/model filesystem storage; an ECS task cannot assume host Ollama or ephemeral filesystem is durable. Add an approved LLM adapter and S3 storage adapter before deploying the intended production workflow.
+- ECS/Fargate, ECR, S3, Secrets Manager, ALB, Route 53, ACM, and CloudWatch are candidate services, not currently configured resources. The application has an optional Boto3 adapter for knowledge-document objects, but it is not yet browser- or AWS-runtime-tested. Model artifacts still use local filesystem storage, and local Ollama is not available to ECS tasks. Add durable model-artifact storage and an approved LLM adapter before deploying the intended production workflow.
 - Regional quotas, account service enablement, Route 53 domain control, ACM validation, Bedrock model access and model quotas remain unverified.
 
 ## Initial cost model (USD/month, indicative)
@@ -54,4 +54,4 @@ Build an immutable ECR image in CI. Back up RDS and verify a restore. Run Alembi
 
 ## Current blockers
 
-No IaC, AWS account identity, user-selected region, domain, budget approval, production LLM adapter, S3 adapter, RLS, or tested cloud recovery exists. Local two-tenant web acceptance is not yet complete. No deployment is authorized or claimed.
+No IaC, AWS account identity, user-selected region, domain, budget approval, production LLM adapter, model-artifact object storage, RLS, or tested cloud recovery exists. Local two-tenant web acceptance is not yet complete. No deployment is authorized or claimed.

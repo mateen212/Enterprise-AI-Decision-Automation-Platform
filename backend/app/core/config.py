@@ -2,6 +2,7 @@
 import math
 import re
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -94,6 +95,26 @@ class Settings(BaseSettings):
         alias="KNOWLEDGE_STORAGE_ROOT",
     )
 
+    knowledge_storage_backend: Literal["local", "s3"] = Field(
+        default="local",
+        alias="KNOWLEDGE_STORAGE_BACKEND",
+    )
+
+    knowledge_s3_bucket: str | None = Field(
+        default=None,
+        alias="KNOWLEDGE_S3_BUCKET",
+    )
+
+    knowledge_s3_prefix: str = Field(
+        default="enterprise-ai",
+        alias="KNOWLEDGE_S3_PREFIX",
+    )
+
+    knowledge_s3_region: str | None = Field(
+        default=None,
+        alias="KNOWLEDGE_S3_REGION",
+    )
+
     knowledge_max_upload_bytes: int = Field(
         default=10 * 1024 * 1024,
         alias="KNOWLEDGE_MAX_UPLOAD_BYTES",
@@ -162,6 +183,10 @@ class Settings(BaseSettings):
                 self.platform_bootstrap_token = None
             else:
                 raise ValueError("PLATFORM_BOOTSTRAP_TOKEN must contain at least 32 characters.")
+        if self.knowledge_storage_backend == "s3" and not self.knowledge_s3_bucket:
+            raise ValueError(
+                "KNOWLEDGE_S3_BUCKET is required when KNOWLEDGE_STORAGE_BACKEND=s3."
+            )
         secret_bytes = bytes.fromhex(self.jwt_secret_key)
 
         if len(set(secret_bytes)) < 16:

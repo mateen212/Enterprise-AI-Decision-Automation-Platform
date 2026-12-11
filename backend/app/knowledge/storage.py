@@ -1,5 +1,21 @@
 from pathlib import Path
+from typing import Protocol
 from uuid import UUID
+
+
+class KnowledgeStorage(Protocol):
+    def put(
+        self,
+        tenant_id: UUID,
+        document_id: UUID,
+        content: bytes,
+    ) -> None: ...
+
+    def delete(self, tenant_id: UUID, document_id: UUID) -> None: ...
+
+
+class KnowledgeStorageUnavailable(OSError):
+    pass
 
 
 class LocalKnowledgeStorage:
@@ -21,3 +37,69 @@ class LocalKnowledgeStorage:
 
     def delete(self, tenant_id: UUID, document_id: UUID) -> None:
         self._path(tenant_id, document_id).unlink(missing_ok=True)
+
+
+class S3KnowledgeStorage:
+    """Tenant-prefixed document storage using the AWS SDK credential chain."""
+
+    def __init__(
+        self,
+        bucket: str,
+        *,
+        prefix: str = "enterprise-ai",
+        region: str | None = None,
+        client=None,
+    ):
+        if not bucket or not bucket.strip():
+            raise ValueError("An S3 bucket is required")
+        self.bucket = bucket.strip()
+        self.prefix = prefix.strip("/")
+        if client is None:
+            try:
+                import boto3
+            except ImportError as error:
+                raise KnowledgeStorageUnavailable(
+                    "AWS document storage requires the boto3 SDK"
+                ) from error
+            client = boto3.client("s3", region_name=region)
+        self.client = client
+
+    def _key(self, tenant_id: UUID, document_id: UUID) -> str:
+        key = f"tenants/{tenant_id.hex}/knowledge/{document_id.hex}.bin"
+        return f"{self.prefix}/{key}" if self.prefix else key
+
+    def put(self, tenant_id: UUID, document_id: UUID, content: bytes) -> None:
+        try:
+            self.client.put_object(
+                Bucket=self.bucket,
+                Key=self._key(tenant_id, document_id),
+                Body=content,
+                ContentType="application/octet-stream",
+            )
+        except Exception as error:
+            raise KnowledgeStorageUnavailable(
+                "Knowledge object storage write failed"
+            ) from error
+
+    def delete(self, tenant_id: UUID, document_id: UUID) -> None:
+        try:
+            self.client.delete_object(
+                Bucket=self.bucket,
+                Key=self._key(tenant_id, document_id),
+            )
+        except Exception as error:
+            raise KnowledgeStorageUnavailable(
+                "Knowledge object storage cleanup failed"
+            ) from error
+
+
+def create_knowledge_storage(settings) -> KnowledgeStorage:
+    if settings.knowledge_storage_backend == "local":
+        return LocalKnowledgeStorage(settings.knowledge_storage_root)
+    if settings.knowledge_storage_backend == "s3":
+        return S3KnowledgeStorage(
+            settings.knowledge_s3_bucket,
+            prefix=settings.knowledge_s3_prefix,
+            region=settings.knowledge_s3_region,
+        )
+    raise ValueError("Unsupported knowledge storage backend")

@@ -15,7 +15,7 @@ This is a deployment proposal, not deployed infrastructure. The repository has n
 
 ## Design gates
 
-Validate RDS engine, pgvector extension, migration support, connection pool limits, multi-AZ and backup requirements, model artifact storage, private egress, identity federation, WAF/rate limits, audit export, retention, and recovery objectives. The current local filesystem artifact/document design must be replaced or mounted durably before horizontally scaled tasks are used.
+Validate RDS engine, pgvector extension, migration support, connection pool limits, multi-AZ and backup requirements, model artifact storage, private egress, identity federation, WAF/rate limits, audit export, retention, and recovery objectives. Knowledge documents support an optional S3 adapter, but model artifacts remain local; both storage paths must be durable and shared before horizontally scaled tasks are used.
 
 AWS references: [RDS PostgreSQL extensions](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html), [ECS outbound networking](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/networking-outbound.html).
 
@@ -61,7 +61,7 @@ CI builds and tests against disposable services, scans dependencies/images, publ
 
 ## Storage, identity, resilience, and scaling
 
-Use S3 with encryption, restrictive bucket policy, versioning/lifecycle, and tenant-safe keys if adopting object storage; current app storage is local and no S3 adapter exists. Secrets Manager plus KMS supplies secret values; task roles avoid static AWS credentials. AWS Backup/RDS automated backups and point-in-time recovery need restore rehearsals. Configure ALB health check, ECS deployment circuit breaker, rolling deployment, and previous image rollback. Add RDS connection pooling/proxy if measurements require it. Scale ECS on CPU/memory/request load; scale database vertically/read replicas only after query measurement. Define RPO/RTO and availability targets before sizing.
+Use S3 with encryption, restrictive bucket policy, versioning/lifecycle, and tenant-safe keys. An optional Boto3 adapter now supports knowledge-document writes and cleanup when `KNOWLEDGE_STORAGE_BACKEND=s3`; the ECS task role must be scoped to the intended bucket prefix. Model artifacts still use local filesystem storage, so ECS horizontal scaling remains unsafe until they have durable shared storage. Secrets Manager plus KMS supplies secret values; task roles avoid static AWS credentials. AWS Backup/RDS automated backups and point-in-time recovery need restore rehearsals. Configure ALB health check, ECS deployment circuit breaker, rolling deployment, and previous image rollback. Add RDS connection pooling/proxy if measurements require it. Scale ECS on CPU/memory/request load; scale database vertically/read replicas only after query measurement. Define RPO/RTO and availability targets before sizing.
 
 ## Failure behavior
 

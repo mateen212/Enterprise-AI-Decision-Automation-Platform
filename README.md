@@ -1,10 +1,10 @@
 # Enterprise AI Decision & Automation Platform
 
-A multi-tenant decision-support platform for controlled business workflows. The first implemented workflow is purchase requests. Deterministic policy rules make business decisions; machine learning and retrieval-grounded LLM analysis provide evidence and recommendations.
+A multi-tenant decision-support platform for controlled business workflows. The shared intake accepts customer complaints, purchase requests, financial transactions, employee requests, vendor invoices, and operational issues. Purchase requests are the only category with a governed workflow today. Deterministic policy rules make business decisions; machine learning and retrieval-grounded LLM analysis provide evidence and recommendations.
 
 ## Current scope
 
-The repository contains a FastAPI modular monolith with request handling, ingestion, knowledge retrieval, ML prediction, LLM analysis, explicit workflow orchestration, policy decisions and human approvals, mock purchase-order automation, audit/metrics, governed model improvement, and a static dashboard. Purchase-request lifecycle calls are staged across separate API endpoints. The purchase-order adapter is mock-only; no live ERP or finance action is connected.
+The repository contains a FastAPI modular monolith with tenant-scoped intake for six request categories, ingestion, knowledge retrieval, ML prediction, LLM analysis, explicit purchase workflow orchestration, policy decisions and human approvals, mock purchase-order automation, audit/metrics, governed model improvement, and a static dashboard. The five non-purchase categories are currently intake-only; category-specific evidence, policies, decisions, approvals, and actions have not been implemented for them. Purchase-request lifecycle calls are staged across separate API endpoints. The purchase-order adapter is mock-only; no live ERP or finance action is connected.
 
 ## Architecture and technology
 
@@ -13,12 +13,15 @@ The repository contains a FastAPI modular monolith with request handling, ingest
 - scikit-learn for the controlled purchase-risk model
 - Sentence Transformers for local embeddings
 - Configurable Ollama boundary for LLM analysis
+- Optional Boto3 S3 storage adapter for tenant-prefixed knowledge documents; on ECS, use task-role credentials
 - Static HTML and JavaScript dashboard served by FastAPI
 - Docker Compose for local development
 
 The implementation uses persisted state-machine workflow orchestration and a static JavaScript dashboard. These differ from the original blueprint's contemplated LangGraph orchestration and Streamlit dashboard. See `docs/architecture/04_SYSTEM_ARCHITECTURE.md` and the ADRs for design context.
 
-## Purchase-request lifecycle
+## Request intake and purchase-request lifecycle
+
+Submit a tenant-scoped request with `POST /api/v1/requests`. The API accepts all six canonical request categories with common `title` and `description` fields. Purchase requests additionally require amount and currency and can use the lifecycle below. Other categories are stored as `submitted` and are explicitly intake-only until their workflows are implemented.
 
 1. Submit `POST /api/v1/requests`.
 2. Run `POST /api/v1/workflows/purchase-requests/{request_id}`; validation, ML prediction, tenant-specific retrieval, and structured LLM analysis run and the request reaches `ready_for_decision`.

@@ -87,12 +87,14 @@
               <details><summary>Change password</summary><form id="change-password-form"><label for="current-password">Current password</label><input id="current-password" type="password" autocomplete="current-password" required><label for="new-password">New password (12+ characters)</label><input id="new-password" type="password" minlength="12" autocomplete="new-password" required><div class="form-actions"><button class="secondary">Update password</button></div></form><p id="password-change-status" class="muted" role="status" aria-live="polite"></p></details>
             </section>
             <section id="my-requests" class="card span-7" data-view-panel="requests" aria-labelledby="create-request-heading">
-              <div class="card-header"><div><h2 id="create-request-heading">New purchase request</h2><p>Provide enough context for a timely review.</p></div><span class="badge">Purchase</span></div>
+              <div class="card-header"><div><h2 id="create-request-heading">New business request</h2><p>All six categories support tenant-scoped intake. Purchase requests also have the current governed workflow.</p></div><span class="badge">Request intake</span></div>
               <form id="request-form">
+                <label for="request-type">Request category</label><select id="request-type"><option value="purchase_request">Purchase request · workflow available</option><option value="customer_complaint">Customer complaint · intake only</option><option value="financial_transaction">Financial transaction · intake only</option><option value="employee_request">Employee request · intake only</option><option value="vendor_invoice">Vendor invoice · intake only</option><option value="operational_issue">Operational issue · intake only</option></select>
                 <label for="request-title">Request title</label><input id="request-title" maxlength="200" placeholder="e.g. Laptop replacement" required>
                 <label for="request-description">Business purpose</label><textarea id="request-description" maxlength="5000" placeholder="Describe the business need and expected outcome" required></textarea>
-                <div class="form-grid"><div><label for="request-amount">Amount</label><input id="request-amount" type="number" min="0.01" max="1000000000000" step="0.01" placeholder="0.00" required></div><div><label for="request-currency">Currency</label><input id="request-currency" value="USD" pattern="[A-Za-z]{3}" required></div></div>
-                <label for="request-vendor">Vendor <span class="muted">· optional</span></label><input id="request-vendor" maxlength="200" placeholder="Vendor or supplier name">
+                <div id="purchase-fields"><div class="form-grid"><div><label for="request-amount">Amount</label><input id="request-amount" type="number" min="0.01" max="1000000000000" step="0.01" placeholder="0.00" required></div><div><label for="request-currency">Currency</label><input id="request-currency" value="USD" pattern="[A-Za-z]{3}" required></div></div>
+                <label for="request-vendor">Vendor <span class="muted">· optional</span></label><input id="request-vendor" maxlength="200" placeholder="Vendor or supplier name"></div>
+                <p id="request-type-hint" class="field-hint" role="status" aria-live="polite"></p>
                 <div class="form-actions"><button type="submit">Submit request <span aria-hidden="true">→</span></button></div>
               </form>
               <div id="request-create-status" class="muted" role="status" aria-live="polite"></div>
@@ -105,7 +107,7 @@
               <div id="models" class="list-stack" style="margin-top:13px">Loading models…</div>
             </section>
             <section id="requests-section" class="card span-12" data-view-panel="requests" aria-labelledby="requests-heading">
-              <div class="card-header"><div><h2 id="requests-heading">Purchase requests</h2><p>Search requests available in your tenant.</p></div></div>
+              <div class="card-header"><div><h2 id="requests-heading">Business requests</h2><p>Search requests available in your tenant. Only purchase requests currently support decision and automation stages.</p></div></div>
               <div class="form-grid">
                 <div><label for="request-search">Search</label><input id="request-search" placeholder="Request title, vendor, department"></div>
                 <div><label for="request-status">Status</label><select id="request-status"><option value="">All statuses</option><option>submitted</option><option>in_review</option><option>approved</option><option>rejected</option><option>completed</option></select></div>
