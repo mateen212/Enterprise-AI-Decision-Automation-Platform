@@ -2,9 +2,9 @@
 
 ## Dashboard
 
-The dashboard is a same-origin static HTML/JavaScript application served at `/dashboard/` by FastAPI. It uses the existing login endpoint and keeps its bearer token in page memory only. It exposes tenant-visible request lists and lifecycle details, human approval controls, audit timelines for administrators/auditors, verified feedback entry for authorized reviewers, model snapshot/training/review/activation/drift controls, and summary counts. The APIs remain the authorization boundary; hidden UI controls are not security controls.
+The dashboard is a same-origin static HTML/CSS/JavaScript application served at `/dashboard/` by FastAPI. The tenant workspace and platform administration page use a shared responsive design system in `frontend/styles.css` and distinct sign-in and application shells. The tenant workspace exposes tenant-visible request lists and lifecycle details, human approval controls, audit timelines for administrators/auditors, verified feedback entry for authorized reviewers, model snapshot/training/review/activation/drift controls, and summary counts. Platform administration exposes organization provisioning, tenant status management, and platform activity. It keeps bearer tokens in page memory only. The APIs remain the authorization boundary; hidden UI controls are not security controls.
 
-The interface is intentionally small and has no frontend build tool, persistent browser token storage, or client-side business logic. It displays only summaries and lifecycle evidence, not full request payloads or raw audit metadata.
+The interface has no frontend build tool, persistent browser token storage, or client-side business authorization. Sidebar buttons switch between exclusive views; inactive view content is hidden, so scrolling cannot move into another view. It displays summaries and lifecycle evidence, not full request payloads or raw audit metadata. Shared components use system font fallbacks and inline SVG icons; the interface does not load remote scripts, fonts, or images. See `frontend/README.md` for file responsibilities, interaction areas, responsive behavior, and local checks.
 
 ## Local container deployment
 

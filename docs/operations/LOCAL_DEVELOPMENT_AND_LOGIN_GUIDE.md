@@ -28,7 +28,7 @@ The readiness response should show `status: ready` and `database: connected`. Do
 - Platform administration: <http://localhost:8000/dashboard/platform.html>
 - API documentation: <http://localhost:8000/docs>
 
-Do not open a frontend file with a `file://` URL. `file:///dashboard/platform.html` points to a path on the computer's filesystem and cannot resolve the app's routes or same-origin API calls. Use the HTTP URLs above. The platform page is a separate administrator surface; its bootstrap form requires the same one-time platform bootstrap token to be configured on the server. The token must be 32–512 characters. Use a cryptographically random value of at least 32 characters, configure it for the API process, and enter that exact value in the bootstrap form. If the token is missing or mismatched, the API rejects bootstrap. If it is shorter than 32 characters, settings validation prevents the API from starting.
+Do not open a frontend file with a `file://` URL. `file:///dashboard/platform.html` points to a path on the computer's filesystem and cannot resolve the app's routes or same-origin API calls. Use the HTTP URLs above. The platform page is a separate administrator surface. Bootstrap requires the same server-configured token (32–512 characters) to be entered in the form. In development, a missing or too-short token disables bootstrap but does not prevent the API from starting; in other environments, a too-short token remains a configuration error. The first platform administrator already exists in this local database, so sign in rather than submitting bootstrap again.
 
 ## Authentication and account availability
 
@@ -36,7 +36,7 @@ Tenant login requires the tenant ID, email, and password. The access token stays
 
 Tenant registration exists as `POST /api/v1/auth/register`, but it is disabled by default. There is no pre-created seed account, and there is no password-reset flow. The local development bootstrap below creates a real tenant, user, and `admin` role through the application's password hashing code. It only runs in development, requires an explicit one-time flag, requires the local Compose database host/name, and refuses to run if any tenant, user, or platform administrator already exists.
 
-The first local platform administrator is `mateenzahid1598@gmail.com`; its generated password is stored in `data/platform-admin-login.txt` with mode `600` and excluded from Git. The one-time bootstrap token used to create this account was generated in process and discarded; it is not needed for platform login. Before logging in, correct or remove the invalid short `PLATFORM_BOOTSTRAP_TOKEN` entry from your local environment configuration and restart the API. The platform admin then signs in at the platform administration URL above. Do not submit the bootstrap form again; bootstrap is already complete.
+The first local platform administrator is `mateenzahid1598@gmail.com`; its generated password is stored in `data/platform-admin-login.txt` with mode `600` and excluded from Git. The one-time bootstrap token used to create this account was generated in process and discarded; it is not needed for platform login. The platform admin signs in at the platform administration URL above. Do not submit the bootstrap form again; bootstrap is already complete.
 
 ## Create the initial local development account
 

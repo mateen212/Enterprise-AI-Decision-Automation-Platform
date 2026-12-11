@@ -266,6 +266,28 @@ def test_generated_secret_is_accepted_in_production():
     assert all(character in "0123456789abcdef" for character in secret)
 
 
+def test_short_platform_bootstrap_token_disables_only_local_bootstrap():
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite+pysqlite://",
+        JWT_SECRET_KEY=generate_jwt_secret(),
+        PLATFORM_BOOTSTRAP_TOKEN="too-short",
+        environment="development",
+    )
+    assert settings.platform_bootstrap_token is None
+
+
+def test_short_platform_bootstrap_token_is_rejected_outside_development():
+    with pytest.raises(ValueError, match="PLATFORM_BOOTSTRAP_TOKEN"):
+        Settings(
+            _env_file=None,
+            DATABASE_URL="sqlite+pysqlite://",
+            JWT_SECRET_KEY=generate_jwt_secret(),
+            PLATFORM_BOOTSTRAP_TOKEN="too-short",
+            environment="production",
+        )
+
+
 @pytest.mark.parametrize(
     "secret",
     [

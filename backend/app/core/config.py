@@ -155,7 +155,13 @@ class Settings(BaseSettings):
         if self.platform_bootstrap_token == "":
             self.platform_bootstrap_token = None
         if self.platform_bootstrap_token is not None and len(self.platform_bootstrap_token) < 32:
-            raise ValueError("PLATFORM_BOOTSTRAP_TOKEN must contain at least 32 characters.")
+            if self.environment == "development":
+                # This optional one-time credential must never take down local
+                # sign-in. An invalid token disables bootstrap; the endpoint
+                # then fails closed because no valid token is configured.
+                self.platform_bootstrap_token = None
+            else:
+                raise ValueError("PLATFORM_BOOTSTRAP_TOKEN must contain at least 32 characters.")
         secret_bytes = bytes.fromhex(self.jwt_secret_key)
 
         if len(set(secret_bytes)) < 16:

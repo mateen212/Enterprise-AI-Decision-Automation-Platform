@@ -3,56 +3,88 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Platform Administration</title>
-  <style>
-    :root { color-scheme: light; font: 15px/1.5 system-ui,sans-serif; color:#142338; background:#f3f6fa }
-    * { box-sizing:border-box } body { margin:0 } header { background:#12243b;color:white;padding:18px max(20px,calc((100% - 1080px)/2));display:flex;justify-content:space-between }
-    main { max-width:1080px;margin:28px auto;padding:0 20px }.card { background:white;border:1px solid #dce4ed;border-radius:10px;padding:18px;margin-bottom:18px }
-    label { display:block;margin:10px 0 4px;color:#50627a;font-size:13px } input { width:100%;padding:10px;border:1px solid #c7d2df;border-radius:6px }
-    button { border:0;border-radius:6px;padding:9px 13px;color:white;background:#1769aa;cursor:pointer;margin:4px 4px 4px 0 }.secondary { color:#18334f;background:#e5edf5 }.danger { background:#a9323a }
-    table { width:100%;border-collapse:collapse } th,td { text-align:left;padding:9px 8px;border-bottom:1px solid #e7edf3;vertical-align:top }.muted { color:#68798d }[hidden] { display:none!important }
-    #error { color:#a9323a }#invitation { overflow-wrap:anywhere;background:#f6f8fb;padding:10px }
-  </style>
+  <meta name="theme-color" content="#15273d">
+  <title>Enterprise AI Platform · Platform administration</title>
+  <link rel="stylesheet" href="/dashboard/styles.css">
 </head>
 <body>
-  <header><b>Enterprise AI · Platform Administration</b><a href="/dashboard/" style="color:white">Tenant application</a></header>
-  <main>
-    <section id="auth" class="card">
-      <h2>Platform administrator sign in</h2>
-      <form id="login-form">
-        <label for="email">Email</label><input id="email" type="email" autocomplete="username" required>
-        <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
-        <button>Sign in</button>
-      </form>
-      <details><summary>First administrator bootstrap</summary>
-        <p class="muted">Available only when the server operator has configured PLATFORM_BOOTSTRAP_TOKEN and no bootstrap administrator exists. Use a privately delivered one-time operator token.</p>
-        <form id="bootstrap-form">
-          <label for="bootstrap-token">Bootstrap token (32–512 characters)</label><input id="bootstrap-token" type="password" minlength="32" maxlength="512" autocomplete="off" required>
-          <label for="bootstrap-email">Administrator email</label><input id="bootstrap-email" type="email" required>
-          <label for="bootstrap-password">New password (12+ characters)</label><input id="bootstrap-password" type="password" minlength="12" autocomplete="new-password" required>
-          <button class="secondary">Create first platform administrator</button>
+  <div id="error" class="notice error global-error" role="alert" aria-live="polite"></div>
+  <section id="auth" class="login-page">
+    <div class="login-brand">
+      <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">E</span><span class="brand-name">Enterprise AI<br>Decision Platform</span></div>
+      <div class="brand-copy"><div class="eyebrow" style="color:#a9c1ff">PLATFORM OPERATIONS</div><h1>Administration with clear boundaries.</h1><p>Provision organizations and monitor platform activity through a privileged operator workspace.</p></div>
+      <div class="brand-footer">Cross-tenant administration is limited to platform operations</div>
+    </div>
+    <div class="login-panel">
+      <div class="login-card">
+        <div class="eyebrow">PLATFORM ADMINISTRATION</div><h2>Administrator sign in</h2><p>Use an authorized platform administrator account.</p>
+        <form id="login-form">
+          <label for="email">Administrator email</label><input id="email" type="email" autocomplete="username" placeholder="admin@company.com" required>
+          <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+          <button style="width:100%;min-height:43px">Sign in to platform</button>
         </form>
-      </details>
-    </section>
-    <div id="error" role="alert"></div>
-    <section id="admin" hidden>
-      <section class="card"><h2>Session</h2><span id="profile"></span> <button id="refresh" class="secondary">Refresh</button><button id="logout" class="secondary">Sign out</button></section>
-      <section class="card"><h2>Provision organization</h2>
-        <form id="tenant-form">
-          <label for="tenant-name">Organization name</label><input id="tenant-name" minlength="2" maxlength="200" required>
-          <label for="tenant-slug">Organization identifier (optional)</label><input id="tenant-slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80">
-          <label for="tenant-timezone">Time zone</label><input id="tenant-timezone" value="UTC" required>
-          <label for="tenant-locale">Locale</label><input id="tenant-locale" value="en" required>
-          <label for="first-admin">First tenant administrator email</label><input id="first-admin" type="email" required>
-          <button>Create organization and invitation</button>
-        </form>
-        <p class="muted">The one-time invitation token is shown only in this response. Deliver it through an approved secure channel; email delivery is not configured.</p>
-        <div id="invitation" hidden></div>
-      </section>
-      <section class="card"><h2>Organizations</h2><div id="tenants">Loading…</div></section>
-      <section class="card"><h2>Platform activity</h2><div id="audit">Loading…</div></section>
-    </section>
-  </main>
+        <details><summary>First administrator bootstrap</summary>
+          <p class="field-hint">Available only when the server operator has configured a bootstrap token and no bootstrap administrator exists. Use a privately delivered one-time operator token.</p>
+          <form id="bootstrap-form">
+            <label for="bootstrap-token">Bootstrap token (32–512 characters)</label><input id="bootstrap-token" type="password" minlength="32" maxlength="512" autocomplete="off" required>
+            <label for="bootstrap-email">Administrator email</label><input id="bootstrap-email" type="email" required>
+            <label for="bootstrap-password">New password (12+ characters)</label><input id="bootstrap-password" type="password" minlength="12" autocomplete="new-password" required>
+            <div class="form-actions"><button class="secondary">Create first platform administrator</button></div>
+          </form>
+        </details>
+        <a class="login-link" href="/dashboard/">Tenant workspace <span aria-hidden="true">→</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section id="admin" class="application-shell" hidden aria-label="Platform administration workspace">
+    <div class="app-layout">
+      <aside class="sidebar" aria-label="Platform navigation">
+        <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">E</span><span class="brand-name">Enterprise AI<br>Decision Platform</span></div>
+        <div class="nav-caption">Platform</div>
+        <nav class="side-nav" aria-label="Platform views"><button class="active" type="button" aria-current="page" data-view-tab="overview" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg></span>Overview</button><button type="button" data-view-tab="organizations" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 9h.01M15 9h.01M9 13h.01M15 13h.01M10 21v-4h4v4"/></svg></span>Organizations</button><button type="button" data-view-tab="activity" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/><circle cx="18" cy="18" r="3"/></svg></span>Platform activity</button></nav>
+        <div class="sidebar-bottom"><div class="tenant-label">Access scope</div><div class="tenant-name">Platform operations</div></div>
+      </aside>
+      <button class="mobile-scrim" type="button" aria-label="Close navigation" data-menu-close></button>
+      <div class="app-main">
+        <header class="topbar"><div class="topbar-left"><button class="icon-button menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" data-menu-toggle><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span class="page-context">Platform operations <span aria-hidden="true">/</span> Organization management</span></div><div class="topbar-actions"><button id="refresh" class="secondary" type="button">Refresh data</button><div class="identity-chip"><span class="avatar" aria-hidden="true">P</span><span id="profile"></span></div><button id="logout" class="secondary" type="button">Sign out</button></div></header>
+        <main id="platform-tabpanel" class="page-content" role="region" aria-label="Platform administration view" tabindex="-1">
+          <section id="platform-overview" class="page-heading" data-view-panel="overview"><div><div class="eyebrow">PLATFORM OPERATIONS</div><h1>Administration overview</h1><p>Manage organization access and review platform-level activity.</p></div></section>
+          <div class="content-grid">
+            <section class="span-12" data-view-panel="overview" aria-label="Platform metrics"><div class="metric-grid"><article class="metric"><div class="metric-label">Organizations</div><div class="metric-value" id="metric-tenants">—</div><div class="metric-note">Provisioned in the platform</div></article><article class="metric"><div class="metric-label">Active organizations</div><div class="metric-value" id="metric-active-tenants">—</div><div class="metric-note">Currently active</div></article><article class="metric"><div class="metric-label">Activity records</div><div class="metric-value" id="metric-audit">—</div><div class="metric-note">Visible platform audit events</div></article><article class="metric"><div class="metric-label">Operator session</div><div class="metric-value" style="font-size:17px">Active</div><div class="metric-note">Privileged administration</div></article></div></section>
+            <section id="organizations" class="card span-7" data-view-panel="organizations" aria-labelledby="organizations-heading"><div class="card-header"><div><h2 id="organizations-heading">Organizations</h2><p>Review provisioning state and manage tenant access.</p></div><span class="badge info">Platform scope</span></div><div id="tenants" class="table-scroll" aria-live="polite">Loading organizations…</div></section>
+            <section class="card span-5" data-view-panel="organizations" aria-labelledby="provision-heading"><div class="card-header"><div><h2 id="provision-heading">Provision organization</h2><p>Create a tenant and issue its first administrator invitation.</p></div></div>
+              <form id="tenant-form"><label for="tenant-name">Organization name</label><input id="tenant-name" minlength="2" maxlength="200" placeholder="Organization name" required><label for="tenant-slug">Organization identifier <span class="muted">· optional</span></label><input id="tenant-slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" placeholder="company-name"><p class="field-hint">Use lowercase letters, numbers, and hyphens.</p><div class="form-grid"><div><label for="tenant-timezone">Time zone</label><input id="tenant-timezone" value="UTC" required></div><div><label for="tenant-locale">Locale</label><input id="tenant-locale" value="en" required></div></div><label for="first-admin">First administrator email</label><input id="first-admin" type="email" placeholder="admin@company.com" required><div class="form-actions"><button>Create organization</button></div></form>
+              <p class="field-hint" style="margin-top:14px">The invitation token is shown once in this response. Deliver it through an approved secure channel; email delivery is not configured.</p><div id="invitation" hidden></div>
+            </section>
+            <section id="platform-activity" class="card span-12" data-view-panel="activity" aria-labelledby="activity-heading"><div class="card-header"><div><h2 id="activity-heading">Platform activity</h2><p>Recent platform-level audit records visible to this operator.</p></div></div><div id="audit" class="table-scroll" aria-live="polite">Loading platform activity…</div></section>
+          </div>
+        </main>
+      </div>
+    </div>
+  </section>
+  <script>
+    const sidebarTabs = [...document.querySelectorAll('.sidebar [data-view-tab]')];
+    const viewPanels = [...document.querySelectorAll('[data-view-panel]')];
+    const selectPlatformView = view => {
+      const selected = sidebarTabs.find(tab => tab.dataset.viewTab === view && !tab.hidden);
+      if (!selected) return;
+      sidebarTabs.forEach(tab => {
+        const isCurrent = tab === selected;
+        tab.classList.toggle('active', isCurrent);
+        if (isCurrent) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
+      });
+      viewPanels.forEach(panel => { panel.hidden = panel.dataset.viewPanel !== view; });
+      document.getElementById('platform-tabpanel').setAttribute('aria-label', `${selected.textContent.trim()} view`);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.body.classList.remove('sidebar-open');
+      document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false');
+    };
+    window.selectPlatformView = selectPlatformView;
+    sidebarTabs.forEach(tab => tab.addEventListener('click', () => selectPlatformView(tab.dataset.viewTab)));
+    document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
+    document.querySelectorAll('[data-menu-close], [data-nav-link]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
+  </script>
   <script src="/dashboard/platform.js" defer></script>
 </body>
 </html>

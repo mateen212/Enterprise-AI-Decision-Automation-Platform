@@ -28,13 +28,18 @@
     $("auth").hidden = true;
     $("admin").hidden = false;
     $("profile").textContent = me.email;
+    window.selectPlatformView?.("overview");
     await load();
+    window.selectPlatformView?.("overview");
   }
   async function load() {
     $("error").textContent = "";
     const [tenants, audit] = await Promise.all([request("/api/v1/platform/tenants"), request("/api/v1/platform/audit")]);
-    $("tenants").innerHTML = tenants.length ? `<table><thead><tr><th>Organization</th><th>Identifier</th><th>Status</th><th>Provisioning</th><th>Created</th><th>Action</th></tr></thead><tbody>${tenants.map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.slug)}</td><td>${esc(t.status)}</td><td>${esc(t.provisioning_status)}</td><td>${esc(date(t.created_at))}</td><td>${t.status === "active" ? `<button class="danger" data-suspend="${esc(t.id)}">Suspend</button>` : `<button data-activate="${esc(t.id)}">Activate</button>`}</td></tr>`).join("")}</tbody></table>` : "No organizations provisioned";
-    $("audit").innerHTML = audit.length ? `<table><thead><tr><th>Time</th><th>Action</th><th>Tenant</th><th>Record</th></tr></thead><tbody>${audit.map(e => `<tr><td>${esc(date(e.created_at))}</td><td>${esc(e.event_type)}</td><td>${esc(e.tenant_id || "platform")}</td><td>${esc(e.entity_id || "—")}</td></tr>`).join("")}</tbody></table>` : "No platform activity";
+    $("metric-tenants").textContent = String(tenants.length);
+    $("metric-active-tenants").textContent = String(tenants.filter(tenant => tenant.status === "active").length);
+    $("metric-audit").textContent = String(audit.length);
+    $("tenants").innerHTML = tenants.length ? `<table><thead><tr><th>Organization</th><th>Identifier</th><th>Status</th><th>Provisioning</th><th>Created</th><th>Action</th></tr></thead><tbody>${tenants.map(t => `<tr><td><strong>${esc(t.name)}</strong></td><td>${esc(t.slug)}</td><td><span class="status ${esc(t.status)}">${esc(t.status)}</span></td><td><span class="status ${esc(t.provisioning_status)}">${esc(t.provisioning_status.replaceAll("_", " "))}</span></td><td>${esc(date(t.created_at))}</td><td><button class="${t.status === "active" ? "danger" : "secondary"}" data-${t.status === "active" ? "suspend" : "activate"}="${esc(t.id)}">${t.status === "active" ? "Suspend" : "Activate"}</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No organizations provisioned</strong>Create an organization to begin tenant onboarding.</div>`;
+    $("audit").innerHTML = audit.length ? `<table><thead><tr><th>Time</th><th>Action</th><th>Tenant</th><th>Record</th></tr></thead><tbody>${audit.map(e => `<tr><td>${esc(date(e.created_at))}</td><td>${esc(e.event_type)}</td><td>${esc(e.tenant_id || "platform")}</td><td>${esc(e.entity_id || "—")}</td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No platform activity</strong>Platform events will appear here as they occur.</div>`;
     document.querySelectorAll("[data-suspend]").forEach(button => button.addEventListener("click", () => changeStatus(button.dataset.suspend, "suspend")));
     document.querySelectorAll("[data-activate]").forEach(button => button.addEventListener("click", () => changeStatus(button.dataset.activate, "activate")));
   }

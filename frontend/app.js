@@ -7,6 +7,15 @@
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
   const roles = () => new Set(profile?.roles || []);
   const hasRole = (...values) => values.some(value => roles().has(value));
+  const errorMessage = (detail) => {
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) return detail.map(issue => {
+      const location = Array.isArray(issue?.loc) ? issue.loc.filter(part => part !== "body").join(".") : "";
+      const message = typeof issue?.msg === "string" ? issue.msg : "Invalid input";
+      return location ? `${location}: ${message}` : message;
+    }).join("; ");
+    return "";
+  };
 
   async function api(path, options = {}) {
     const response = await fetch(path, {
@@ -15,7 +24,7 @@
     });
     if (response.status === 401) throw new Error("Session expired. Sign in again.");
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.detail || `Request failed (${response.status})`);
+    if (!response.ok) throw new Error(errorMessage(body.detail) || `Request failed (${response.status})`);
     return body;
   }
   const json = (value) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
@@ -26,7 +35,7 @@
     if ($("request-search").value.trim()) query.set("q", $("request-search").value.trim());
     if ($("request-status").value) query.set("status_value", $("request-status").value);
     const result = await api(`/api/v1/dashboard/requests?${query}`);
-    $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.title)}</td><td>${esc(row.amount)} ${esc(row.currency)}</td><td class="status">${esc(row.status)}</td><td>${esc(date(row.created_at))}</td><td><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</td></tr>`).join("")}</tbody></table>` : "No visible requests";
+    $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.title)}</td><td>${esc(row.amount)} ${esc(row.currency)}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}</span></td><td>${esc(date(row.created_at))}</td><td><div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a purchase request to start the workflow.</div>`;
     document.querySelectorAll("[data-request]").forEach(button => button.addEventListener("click", () => loadRequestDetail(button.dataset.request)));
     document.querySelectorAll("[data-start-workflow]").forEach(button => button.onclick = async () => {
       try { await api(`/api/v1/workflows/purchase-requests/${encodeURIComponent(button.dataset.startWorkflow)}`, json({})); await load(); }
@@ -111,7 +120,7 @@
 
   async function loadAdmin() {
     const admin = hasRole("admin");
-    for (const id of ["nav-users", "nav-policies", "nav-documents", "nav-integrations", "user-admin-card", "policy-card", "documents-card", "integrations-card"]) $(id).hidden = !admin;
+    for (const id of ["nav-users", "nav-policies", "nav-documents", "nav-integrations"]) $(id).hidden = !admin;
     if (!admin) { tenantUsers = []; return tenantUsers; }
     const [organization, users, invitations, policies, documents, integrations] = await Promise.all([
       api("/api/v1/admin/organization"), api("/api/v1/admin/users"), api("/api/v1/admin/users/invitations"),
@@ -121,10 +130,11 @@
     $("organization-name").value = organization.name;
     $("organization-timezone").value = organization.timezone;
     $("organization-locale").value = organization.locale;
-    $("users-list").innerHTML = users.map(user => `<div><b>${esc(user.email)}</b> · ${esc(user.status)} · ${esc(user.roles.join(", ") || "employee")} ${user.id !== profile.id ? `<select data-roles="${esc(user.id)}" aria-label="Roles for ${esc(user.email)}"><option value="employee">employee</option><option value="approver">approver</option><option value="decision_evaluator">decision_evaluator</option><option value="auditor">auditor</option><option value="admin">admin</option></select><button data-save-roles="${esc(user.id)}">Save role</button><button data-user-status="${esc(user.id)}" data-status="${user.status === "active" ? "suspended" : "active"}">${user.status === "active" ? "Suspend" : "Activate"}</button>` : "(you)"}</div>`).join("") || "No users";
-    $("policies-list").innerHTML = policies.map(p => `<div><b>${esc(p.version)}</b> · ${p.active ? "active" : "draft/inactive"} · ${esc(p.effective_at || "not scheduled")} ${p.active ? `<button data-policy-action="deactivate" data-policy="${esc(p.id)}">Deactivate</button>` : `<button data-policy-action="activate" data-policy="${esc(p.id)}">Activate</button>`}</div>`).join("<hr>") || "No purchase policies";
-    $("documents-list").innerHTML = documents.map(d => `<div>${esc(d.title)} · v${esc(d.version)} · ${esc(d.status)} <button class="danger" data-document-delete="${esc(d.id)}">Delete</button></div>`).join("") || "No knowledge documents";
-    $("integrations-list").innerHTML = integrations.map(i => `<div><b>${esc(i.name)}</b> · ${esc(i.status)} · PostgreSQL (configuration only) <button data-integration-test="${esc(i.id)}">Test</button><button data-integration-preview="${esc(i.id)}">Preview</button></div>`).join("") || "No integrations";
+    $("tenant-name-display").textContent = organization.name;
+    $("users-list").innerHTML = users.map(user => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(user.email)} ${user.id === profile.id ? `<span class="badge info">You</span>` : ""}</div><div class="list-row-meta"><span class="status ${esc(user.status)}">${esc(user.status)}</span> · ${esc(user.roles.join(", ") || "employee")}</div></div><div class="inline-actions">${user.id !== profile.id ? `<select data-roles="${esc(user.id)}" aria-label="Roles for ${esc(user.email)}"><option value="employee">employee</option><option value="approver">approver</option><option value="decision_evaluator">decision_evaluator</option><option value="auditor">auditor</option><option value="admin">admin</option></select><button class="secondary" data-save-roles="${esc(user.id)}">Save role</button><button class="${user.status === "active" ? "danger" : "secondary"}" data-user-status="${esc(user.id)}" data-status="${user.status === "active" ? "suspended" : "active"}">${user.status === "active" ? "Suspend" : "Activate"}</button>` : ""}</div></div>`).join("") || `<div class="empty-state"><strong>No users found</strong>Invite a teammate to get started.</div>`;
+    $("policies-list").innerHTML = policies.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)}</div><div class="list-row-meta"><span class="status ${p.active ? "active" : "draft"}">${p.active ? "Active" : "Draft / inactive"}</span> · Effective ${esc(p.effective_at || "not scheduled")}</div></div><div class="inline-actions">${p.active ? `<button class="secondary" data-policy-action="deactivate" data-policy="${esc(p.id)}">Deactivate</button>` : `<button data-policy-action="activate" data-policy="${esc(p.id)}">Activate</button>`}</div></div>`).join("") || `<div class="empty-state"><strong>No purchase policies</strong>Create a structured policy draft before evaluating requests.</div>`;
+    $("documents-list").innerHTML = documents.map(d => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(d.title)}</div><div class="list-row-meta">Version ${esc(d.version)} · <span class="status ${esc(d.status)}">${esc(d.status)}</span></div></div><button class="danger" data-document-delete="${esc(d.id)}">Delete</button></div>`).join("") || `<div class="empty-state"><strong>No knowledge documents</strong>Upload a TXT or text PDF document to begin processing.</div>`;
+    $("integrations-list").innerHTML = integrations.map(i => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(i.name)}</div><div class="list-row-meta"><span class="status ${esc(i.status)}">${esc(i.status)}</span> · PostgreSQL configuration</div></div><div class="inline-actions"><button class="secondary" data-integration-test="${esc(i.id)}">Test</button><button class="secondary" data-integration-preview="${esc(i.id)}">Preview</button></div></div>`).join("") || `<div class="empty-state"><strong>No integration configurations</strong>Credentials are resolved server-side by secret reference.</div>`;
     document.querySelectorAll("[data-save-roles]").forEach(button => button.onclick = async () => {
       const select = document.querySelector(`[data-roles="${CSS.escape(button.dataset.saveRoles)}"]`);
       try { await api(`/api/v1/admin/users/${encodeURIComponent(button.dataset.saveRoles)}/roles`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roles: [select.value] }) }); await loadAdmin(); }
@@ -163,7 +173,7 @@
     const tasks = await Promise.allSettled([
       api("/api/v1/dashboard/summary"), loadRequests(), api("/api/v1/approvals?status_value=pending"), loadModels(), loadAdmin(),
     ]);
-    if (tasks[0].status === "fulfilled") $("summary").innerHTML = Object.entries(tasks[0].value).map(([key,value]) => `<div>${esc(key)} <b>${esc(value)}</b></div>`).join("") || "No requests yet";
+    if (tasks[0].status === "fulfilled") $("summary").innerHTML = Object.entries(tasks[0].value).map(([key,value]) => `<div>${esc(key.replaceAll("_", " "))}<b>${esc(value)}</b></div>`).join("") || "No requests yet";
     else $("summary").textContent = tasks[0].reason.message;
     if (tasks[2].status === "fulfilled") {
       const approvals = tasks[2].value;
@@ -204,16 +214,21 @@
     try {
       const result = await fetch("/api/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tenant_id: $("tenant").value, email: $("email").value, password: $("password").value }) });
       const body = await result.json();
-      if (!result.ok) throw new Error(body.detail || "Sign in failed");
+      if (!result.ok) throw new Error(errorMessage(body.detail) || "Sign in failed");
       token = body.access_token;
       profile = await api("/api/v1/auth/me");
       $("login").style.display = "none"; $("app").style.display = "block";
       $("identity").textContent = profile.email;
+      $("identity-avatar").textContent = (profile.email || "U").slice(0, 1).toUpperCase();
       $("profile").innerHTML = `<div>${esc(profile.email)}</div><div class="muted">Roles: ${esc(profile.roles.join(", ") || "user")}</div>`;
       $("audit-card").style.display = hasRole("admin", "auditor") ? "block" : "none";
+      $("nav-audit").hidden = !hasRole("admin", "auditor");
+      $("nav-approvals").hidden = !hasRole("admin", "approver");
       $("create-dataset").style.display = hasRole("admin", "model_reviewer") ? "inline-block" : "none";
       $("approvals").parentElement.style.display = hasRole("admin", "approver") ? "block" : "none";
+      window.selectWorkspaceView?.("overview");
       await load();
+      window.selectWorkspaceView?.("overview");
     } catch (error) { token = null; $("error").textContent = error.message; }
   });
   $("refresh").addEventListener("click", () => load().catch(error => $("error").textContent = error.message));
@@ -238,7 +253,7 @@
     try { const data = await api("/api/v1/ml/datasets", json({})); $("dataset-status").textContent = `Snapshot ${data.row_count} verified rows · ${data.snapshot_hash}`; await loadModels(); }
     catch (error) { $("dataset-status").textContent = error.message; }
   });
-  $("logout").addEventListener("click", () => { token = null; profile = null; selectedRequestId = null; $("app").style.display = "none"; $("login").style.display = "block"; $("identity").textContent = ""; });
+  $("logout").addEventListener("click", () => { token = null; profile = null; selectedRequestId = null; $("app").style.display = "none"; $("login").style.display = "grid"; $("identity").textContent = ""; $("tenant-name-display").textContent = "Your workspace"; });
   $("request-form").addEventListener("submit", async event => {
     event.preventDefault();
     try {
@@ -258,10 +273,28 @@
     try { await api("/api/v1/admin/organization", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("organization-name").value, timezone: $("organization-timezone").value, locale: $("organization-locale").value }) }); await loadAdmin(); }
     catch (error) { $("error").textContent = error.message; }
   });
+  const buildPolicyRules = () => ({
+    auto_approve_limit: Number($("policy-auto-limit").value),
+    human_review_above: Number($("policy-human-limit").value),
+    require_human_review_for_elevated_risk: $("policy-elevated-risk").checked,
+    reject_conflicts: $("policy-reject-conflicts").checked,
+    approval_due_hours: Number($("policy-due-hours").value),
+    approval_roles: [...document.querySelectorAll('input[name="policy-approval-role"]:checked')].map(input => input.value),
+  });
+  const syncPolicyPreview = () => { $("policy-rules").value = JSON.stringify(buildPolicyRules(), null, 2); };
+  for (const id of ["policy-auto-limit", "policy-human-limit", "policy-elevated-risk", "policy-reject-conflicts", "policy-due-hours"]) {
+    $(id).addEventListener("input", syncPolicyPreview);
+    $(id).addEventListener("change", syncPolicyPreview);
+  }
+  document.querySelectorAll('input[name="policy-approval-role"]').forEach(input => input.addEventListener("change", syncPolicyPreview));
+  syncPolicyPreview();
+
   $("policy-form").addEventListener("submit", async event => {
     event.preventDefault();
     try {
-      const rules = JSON.parse($("policy-rules").value);
+      const rules = buildPolicyRules();
+      if (!rules.approval_roles.length) throw new Error("Select at least one required approver role.");
+      syncPolicyPreview();
       await api("/api/v1/policies/purchase", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: $("policy-version").value, rules, activate: false }) });
       await loadAdmin();
     } catch (error) { $("error").textContent = error instanceof SyntaxError ? "Policy rules must be valid JSON." : error.message; }

@@ -3,51 +3,191 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Enterprise AI Platform</title>
-  <style>
-    :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #142338; background: #f3f6fa; }
-    * { box-sizing: border-box; } body { margin: 0; } header { background: #12243b; color: white; padding: 18px max(20px, calc((100% - 1160px)/2)); display: flex; align-items: center; justify-content: space-between; }
-    main { max-width: 1160px; margin: 28px auto; padding: 0 20px; } h1 { margin: 0; font-size: 20px; } h2 { font-size: 18px; margin: 0 0 16px; }
-    .grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; } .card { background: white; border: 1px solid #dce4ed; border-radius: 10px; padding: 18px; margin-bottom: 18px; box-shadow: 0 2px 8px #13243b0a; }
-    .wide { grid-column: 1 / -1; } label { display: block; font-size: 13px; margin: 10px 0 4px; color: #50627a; } input { width: 100%; padding: 10px; border: 1px solid #c7d2df; border-radius: 6px; }
-    textarea, select { width: 100%; padding: 10px; border: 1px solid #c7d2df; border-radius: 6px; }
-    button { border: 0; border-radius: 6px; padding: 9px 13px; color: white; background: #1769aa; cursor: pointer; margin: 4px 4px 4px 0; } button.secondary { color: #18334f; background: #e5edf5; } button.danger { background: #a9323a; }
-    table { width: 100%; border-collapse: collapse; } .table-scroll { max-width: 100%; overflow-x: auto; } .table-scroll table { min-width: 640px; } th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #e7edf3; vertical-align: top; } th { color: #50627a; font-size: 12px; text-transform: uppercase; }
-    .muted { color: #68798d; } .status { font-weight: 650; } #app { display: none; } #error { color: #a9323a; min-height: 1.4em; } .badge { background: #eaf1f8; border-radius: 20px; padding: 3px 9px; font-size: 12px; }
-    @media (max-width: 780px) { .grid { grid-template-columns: 1fr; } .wide { grid-column: auto; } table { font-size: 13px; } th, td { padding: 7px 4px; } }
-  </style>
+  <meta name="theme-color" content="#15273d">
+  <title>Enterprise AI Platform · Workspace</title>
+  <link rel="stylesheet" href="/dashboard/styles.css">
 </head>
 <body>
-  <header><h1>Enterprise AI Decision &amp; Automation Platform</h1><span><a style="color:white" href="/dashboard/platform.html">Platform administration</a> · <span id="identity" class="muted"></span></span></header>
-  <main>
-    <section id="login" class="card" style="max-width:440px;margin:50px auto">
-      <h2>Sign in</h2>
-      <form id="login-form">
-        <label for="tenant">Tenant ID</label><input id="tenant" autocomplete="organization" required>
-        <label for="email">Email</label><input id="email" type="email" autocomplete="username" required>
-        <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
-        <p id="error" role="alert"></p><button type="submit">Sign in</button>
-      </form>
-      <p class="muted">Your session token stays in memory and is cleared when this page closes.</p>
-    </section>
-    <section id="app">
-      <nav class="card" aria-label="Tenant navigation"><a href="#my-requests">Requests</a> · <a href="#approvals">Approvals</a> · <a href="#user-admin-card" id="nav-users" hidden>Users and roles</a> · <a href="#policy-card" id="nav-policies" hidden>Policies</a> · <a href="#documents-card" id="nav-documents" hidden>Documents</a> · <a href="#integrations-card" id="nav-integrations" hidden>Integrations</a></nav>
-      <div class="grid">
-        <section class="card"><h2>Request summary</h2><div id="summary" class="muted">Loading…</div></section>
-        <section class="card"><h2>Session</h2><div id="profile"></div><button class="secondary" id="refresh">Refresh</button><button class="secondary" id="logout">Sign out</button><details><summary>Change password</summary><form id="change-password-form"><label for="current-password">Current password</label><input id="current-password" type="password" autocomplete="current-password" required><label for="new-password">New password (12+ characters)</label><input id="new-password" type="password" minlength="12" autocomplete="new-password" required><button class="secondary">Update password</button></form><p id="password-change-status" class="muted" role="status"></p></details></section>
-        <section class="card"><h2>Model registry</h2><button id="create-dataset" class="secondary">Snapshot verified labels</button><div id="dataset-status" class="muted"></div><div id="models" class="muted">Loading…</div></section>
-        <section class="card wide" id="my-requests"><h2>Create purchase request</h2><form id="request-form"><label for="request-title">Title</label><input id="request-title" maxlength="200" required><label for="request-description">Business purpose</label><textarea id="request-description" maxlength="5000" required></textarea><label for="request-amount">Amount</label><input id="request-amount" type="number" min="0.01" max="1000000000000" step="0.01" required><label for="request-currency">Currency</label><input id="request-currency" value="USD" pattern="[A-Za-z]{3}" required><label for="request-vendor">Vendor</label><input id="request-vendor" maxlength="200"><button>Submit request</button></form><div id="request-create-status" class="muted"></div></section>
-        <section class="card wide"><h2>Purchase requests</h2><label for="request-search">Search this tenant's visible requests</label><input id="request-search" placeholder="Title, vendor, department"><label for="request-status">Filter by status</label><select id="request-status"><option value="">All statuses</option><option>submitted</option><option>in_review</option><option>approved</option><option>rejected</option><option>completed</option></select><button id="search-requests" class="secondary">Search</button><div id="requests" class="muted">Loading…</div></section>
-        <section class="card wide"><h2>Request detail</h2><div id="request-detail" class="muted">Select a request to inspect its evidence and lifecycle.</div></section>
-        <section class="card wide" id="audit-card" style="display:none"><h2>Audit timeline</h2><div id="audit-timeline" class="muted">Select a request to load its linked events.</div></section>
-        <section class="card wide"><h2>Human approvals</h2><div id="approvals" class="muted">Loading…</div></section>
-        <section class="card wide" id="user-admin-card" hidden><h2>Organization settings</h2><form id="organization-form"><label for="organization-name">Organization name</label><input id="organization-name" required><label for="organization-timezone">Time zone</label><input id="organization-timezone" required><label for="organization-locale">Locale</label><input id="organization-locale" required><button>Save organization settings</button></form><h2>Users and roles</h2><form id="invite-user-form"><label for="invite-email">Invitee email</label><input id="invite-email" type="email" required><label for="invite-role">Role</label><select id="invite-role"><option>employee</option><option>approver</option><option>decision_evaluator</option><option>auditor</option><option>model_reviewer</option><option>model_approver</option><option>admin</option></select><button>Generate one-time invitation</button></form><p id="user-invite-result" class="muted"></p><div id="users-list"></div></section>
-        <section class="card wide" id="policy-card" hidden><h2>Purchase policies</h2><form id="policy-form"><label for="policy-version">Version</label><input id="policy-version" maxlength="40" required><label for="policy-rules">Structured decision rules (JSON)</label><textarea id="policy-rules" rows="8" required>{"auto_approve_limit":5000,"human_review_above":25000,"require_human_review_for_elevated_risk":true,"reject_conflicts":true,"approval_due_hours":48,"approval_roles":["approver"]}</textarea><button>Save policy draft</button></form><div id="policies-list"></div></section>
-        <section class="card wide" id="documents-card" hidden><h2>Knowledge documents</h2><form id="document-form"><label for="document-title">Document title</label><input id="document-title" maxlength="300" required><label for="document-version">Version</label><input id="document-version" maxlength="40" required><label for="document-file">Policy or knowledge file (UTF-8 TXT or text PDF)</label><input id="document-file" type="file" accept=".txt,.pdf" required><button>Upload and process</button></form><div id="documents-list"></div></section>
-        <section class="card wide" id="integrations-card" hidden><h2>Data integrations</h2><form id="integration-form"><label for="integration-name">Integration name</label><input id="integration-name" required><label for="integration-secret">Server-managed secret reference</label><input id="integration-secret" required><label for="integration-host">Approved database host</label><input id="integration-host" required><label for="integration-port">Port</label><input id="integration-port" type="number" value="5432" required><label for="integration-database">Database</label><input id="integration-database" required><label for="integration-username">Read-only username</label><input id="integration-username" required><label for="integration-table">Source table</label><input id="integration-table" required><button>Create configuration</button></form><p class="muted">Credentials are resolved server-side by secret reference. Configuration does not imply a live integration.</p><div id="integrations-list"></div></section>
+  <div id="error" class="notice error global-error" role="alert" aria-live="polite"></div>
+  <section id="login" class="login-page">
+    <div class="login-brand">
+      <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">E</span><span class="brand-name">Enterprise AI<br>Decision Platform</span></div>
+      <div class="brand-copy">
+        <div class="eyebrow" style="color:#a9c1ff">PURCHASE REQUEST WORKSPACE</div>
+        <h1>Make decisions with clarity and control.</h1>
+        <p>Bring business requests, policy evidence, approvals, and action history together in one secure workspace.</p>
       </div>
-    </section>
-  </main>
+      <div class="brand-footer">A governed workspace for enterprise decisions</div>
+    </div>
+    <div class="login-panel">
+      <div class="login-card">
+        <div class="eyebrow">YOUR ORGANIZATION</div>
+        <h2>Welcome back</h2>
+        <p>Sign in to continue to your workspace.</p>
+        <form id="login-form">
+          <label for="tenant">Tenant ID</label>
+          <input id="tenant" autocomplete="organization" placeholder="Your organization tenant ID" required>
+          <label for="email">Work email</label>
+          <input id="email" type="email" autocomplete="username" placeholder="name@company.com" required>
+          <label for="password">Password</label>
+          <input id="password" type="password" autocomplete="current-password" required>
+          <button type="submit" style="width:100%;min-height:43px">Sign in to workspace</button>
+        </form>
+        <p class="hint">Your session token stays in memory and is cleared when this page closes.</p>
+        <a class="login-link" href="/dashboard/platform.html">Platform administrator sign in <span aria-hidden="true">→</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section id="app" class="application-shell" aria-label="Tenant workspace">
+    <div class="app-layout">
+      <aside class="sidebar" aria-label="Workspace navigation">
+        <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">E</span><span class="brand-name">Enterprise AI<br>Decision Platform</span></div>
+        <div class="nav-caption">Workspace</div>
+        <nav class="side-nav">
+          <button class="active" type="button" aria-current="page" data-view-tab="overview" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg></span>Overview</button>
+          <button type="button" data-view-tab="requests" data-nav-link><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h8l4 4v14H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>Purchase requests</button>
+          <button type="button" data-view-tab="approvals" data-nav-link id="nav-approvals"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/><circle cx="12" cy="12" r="9"/></svg></span>Approval queue</button>
+        </nav>
+        <div class="nav-caption">Administration</div>
+        <nav class="side-nav">
+          <button type="button" data-view-tab="users" data-nav-link id="nav-users" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>Users &amp; roles</button>
+          <button type="button" data-view-tab="policies" data-nav-link id="nav-policies" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 7h8M8 11h8M8 15h5"/></svg></span>Policies</button>
+          <button type="button" data-view-tab="documents" data-nav-link id="nav-documents" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg></span>Knowledge documents</button>
+          <button type="button" data-view-tab="integrations" data-nav-link id="nav-integrations" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 12h8m-4-4v8"/><circle cx="12" cy="12" r="9"/></svg></span>Integrations</button>
+          <button type="button" data-view-tab="models" data-nav-link id="nav-models"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.64 5.64l2.12 2.12m8.48 8.48 2.12 2.12m0-12.72-2.12 2.12m-8.48 8.48-2.12 2.12"/><circle cx="12" cy="12" r="4"/></svg></span>Model registry</button>
+          <button type="button" data-view-tab="audit" data-nav-link id="nav-audit" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/><circle cx="18" cy="18" r="3"/></svg></span>Audit history</button>
+        </nav>
+        <div class="sidebar-bottom"><div class="tenant-label">Organization</div><div id="tenant-name-display" class="tenant-name">Your workspace</div></div>
+      </aside>
+      <button class="mobile-scrim" type="button" aria-label="Close navigation" data-menu-close></button>
+      <div class="app-main">
+        <header class="topbar">
+          <div class="topbar-left"><button class="icon-button menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" data-menu-toggle><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span class="page-context">Organization workspace <span aria-hidden="true">/</span> Purchase operations</span></div>
+          <div class="topbar-actions"><button class="icon-button" id="refresh" type="button" aria-label="Refresh workspace" title="Refresh"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.4-3"/></svg></button><div class="identity-chip"><span class="avatar" aria-hidden="true" id="identity-avatar">U</span><span id="identity"></span></div><button id="logout" class="secondary" type="button">Sign out</button></div>
+        </header>
+        <main id="tenant-tabpanel" class="page-content" role="region" aria-label="Tenant workspace view" tabindex="-1">
+          <section id="overview" class="page-heading" data-view-panel="overview">
+            <div><div class="eyebrow">PURCHASE OPERATIONS</div><h1>Workspace overview</h1><p>Monitor requests and move work forward with clear policy and approval context.</p></div>
+            <button class="button" type="button" data-open-view="requests">Create a request <span aria-hidden="true">＋</span></button>
+          </section>
+          <div class="content-grid">
+            <section class="card span-8" data-view-panel="overview" aria-labelledby="summary-heading">
+              <div class="card-header"><div><h2 id="summary-heading">Request activity</h2><p>Live counts for the requests visible to your account.</p></div><span class="badge info">Current tenant</span></div>
+              <div id="summary" class="summary-list" aria-live="polite">Loading summary…</div>
+            </section>
+            <section class="card span-4" data-view-panel="overview" aria-labelledby="session-heading">
+              <div class="card-header"><div><h2 id="session-heading">Your session</h2><p>Account and security controls</p></div></div>
+              <div id="profile"></div>
+              <details><summary>Change password</summary><form id="change-password-form"><label for="current-password">Current password</label><input id="current-password" type="password" autocomplete="current-password" required><label for="new-password">New password (12+ characters)</label><input id="new-password" type="password" minlength="12" autocomplete="new-password" required><div class="form-actions"><button class="secondary">Update password</button></div></form><p id="password-change-status" class="muted" role="status" aria-live="polite"></p></details>
+            </section>
+            <section id="my-requests" class="card span-7" data-view-panel="requests" aria-labelledby="create-request-heading">
+              <div class="card-header"><div><h2 id="create-request-heading">New purchase request</h2><p>Provide enough context for a timely review.</p></div><span class="badge">Purchase</span></div>
+              <form id="request-form">
+                <label for="request-title">Request title</label><input id="request-title" maxlength="200" placeholder="e.g. Laptop replacement" required>
+                <label for="request-description">Business purpose</label><textarea id="request-description" maxlength="5000" placeholder="Describe the business need and expected outcome" required></textarea>
+                <div class="form-grid"><div><label for="request-amount">Amount</label><input id="request-amount" type="number" min="0.01" max="1000000000000" step="0.01" placeholder="0.00" required></div><div><label for="request-currency">Currency</label><input id="request-currency" value="USD" pattern="[A-Za-z]{3}" required></div></div>
+                <label for="request-vendor">Vendor <span class="muted">· optional</span></label><input id="request-vendor" maxlength="200" placeholder="Vendor or supplier name">
+                <div class="form-actions"><button type="submit">Submit request <span aria-hidden="true">→</span></button></div>
+              </form>
+              <div id="request-create-status" class="muted" role="status" aria-live="polite"></div>
+            </section>
+            <section id="model-card" class="card span-5" data-view-panel="models" aria-labelledby="model-heading">
+              <div class="card-header"><div><h2 id="model-heading">Model registry</h2><p>Model governance and verified evaluation data.</p></div><span class="badge info">Advisory</span></div>
+              <button id="create-dataset" class="secondary" type="button">Snapshot verified labels</button>
+              <div id="dataset-status" class="muted" style="margin-top:11px" aria-live="polite"></div>
+              <div id="models" class="list-stack" style="margin-top:13px">Loading models…</div>
+            </section>
+            <section id="requests-section" class="card span-12" data-view-panel="requests" aria-labelledby="requests-heading">
+              <div class="card-header"><div><h2 id="requests-heading">Purchase requests</h2><p>Search requests available in your tenant.</p></div></div>
+              <div class="form-grid">
+                <div><label for="request-search">Search</label><input id="request-search" placeholder="Request title, vendor, department"></div>
+                <div><label for="request-status">Status</label><select id="request-status"><option value="">All statuses</option><option>submitted</option><option>in_review</option><option>approved</option><option>rejected</option><option>completed</option></select></div>
+              </div>
+              <div class="form-actions"><button id="search-requests" class="secondary" type="button">Apply filters</button></div>
+              <div id="requests" class="table-scroll" style="margin-top:14px" aria-live="polite">Loading requests…</div>
+            </section>
+            <section class="card span-12" data-view-panel="requests" aria-labelledby="request-detail-heading">
+              <div class="card-header"><div><h2 id="request-detail-heading">Request lifecycle</h2><p>Decision evidence and execution history for the selected request.</p></div></div>
+              <div id="request-detail" class="empty-state">Select a request above to inspect its workflow and decision history.</div>
+            </section>
+            <section id="approval-section" class="card span-12" data-view-panel="approvals" aria-labelledby="approvals-heading">
+              <div class="card-header"><div><h2 id="approvals-heading">Approval queue</h2><p>Pending reviews assigned to you or available for authorized assignment.</p></div></div>
+              <div id="approvals" class="table-scroll" aria-live="polite">Loading approvals…</div>
+            </section>
+            <section id="audit-card" class="card span-12" data-view-panel="audit" style="display:none" aria-labelledby="audit-heading">
+              <div class="card-header"><div><h2 id="audit-heading">Request audit timeline</h2><p>Linked events for the selected request.</p></div></div>
+              <div id="audit-timeline" class="empty-state">Select a request to load its linked audit events.</div>
+            </section>
+            <section id="user-admin-card" class="card span-12" data-view-panel="users" hidden aria-labelledby="users-heading">
+              <div class="card-header"><div><h2>Organization settings</h2><p>Manage this organization and its team.</p></div></div>
+              <form id="organization-form" class="form-grid">
+                <div><label for="organization-name">Organization name</label><input id="organization-name" required></div>
+                <div><label for="organization-timezone">Time zone</label><input id="organization-timezone" required></div>
+                <div><label for="organization-locale">Locale</label><input id="organization-locale" required></div>
+                <div class="form-actions"><button>Save organization settings</button></div>
+              </form>
+              <hr class="item-separator">
+              <div class="section-heading"><div><h2 id="users-heading">Users and roles</h2><p>Invite and manage access within your organization.</p></div></div>
+              <form id="invite-user-form" class="form-grid">
+                <div><label for="invite-email">Work email</label><input id="invite-email" type="email" placeholder="person@company.com" required></div>
+                <div><label for="invite-role">Role</label><select id="invite-role"><option>employee</option><option>approver</option><option>decision_evaluator</option><option>auditor</option><option>model_reviewer</option><option>model_approver</option><option>admin</option></select></div>
+                <div class="form-actions full"><button>Generate one-time invitation</button></div>
+              </form>
+              <p id="user-invite-result" class="notice" role="status" aria-live="polite"></p>
+              <div id="users-list" class="list-stack"></div>
+            </section>
+            <section id="policy-card" class="card span-12" data-view-panel="policies" hidden aria-labelledby="policy-heading">
+              <div class="card-header"><div><h2 id="policy-heading">Purchase policies</h2><p>Configure deterministic purchase decision rules. Drafts require activation before use.</p></div><span class="badge warning">Structured rules</span></div>
+              <form id="policy-form">
+                <div class="form-grid"><div><label for="policy-version">Policy version</label><input id="policy-version" maxlength="40" placeholder="e.g. procurement-2026-01" required></div><div><label for="policy-auto-limit">Auto-approval limit</label><input id="policy-auto-limit" type="number" min="0" step="0.01" value="5000" required></div><div><label for="policy-human-limit">Human review above</label><input id="policy-human-limit" type="number" min="0" step="0.01" value="25000" required></div><div><label for="policy-due-hours">Approval due in (hours)</label><input id="policy-due-hours" type="number" min="1" step="1" value="48" required></div></div>
+                <div class="form-grid"><label><input id="policy-elevated-risk" type="checkbox" checked> Require human review for elevated risk</label><label><input id="policy-reject-conflicts" type="checkbox" checked> Reject conflicting policy evidence</label></div>
+                <label>Required approver roles</label><div class="inline-actions"><label><input type="checkbox" name="policy-approval-role" value="approver" checked> Approver</label><label><input type="checkbox" name="policy-approval-role" value="admin"> Organization admin</label></div>
+                <details><summary>Rule payload preview (JSON)</summary><p class="field-hint">This read-only preview updates from the structured controls above.</p><textarea id="policy-rules" rows="8" aria-label="Serialized policy rule payload" readonly></textarea></details>
+                <div class="form-actions"><button>Save policy draft</button></div>
+              </form>
+              <div id="policies-list" class="list-stack" style="margin-top:20px"></div>
+            </section>
+            <section id="documents-card" class="card span-6" data-view-panel="documents" hidden aria-labelledby="documents-heading">
+              <div class="card-header"><div><h2 id="documents-heading">Knowledge documents</h2><p>Upload a tenant policy or reference document for processing.</p></div></div>
+              <form id="document-form"><label for="document-title">Document title</label><input id="document-title" maxlength="300" placeholder="Procurement policy" required><label for="document-version">Version</label><input id="document-version" maxlength="40" placeholder="2026.1" required><label for="document-file">Policy or knowledge file</label><input id="document-file" type="file" accept=".txt,.pdf" required><p class="field-hint">Supported: UTF-8 TXT or text PDF.</p><div class="form-actions"><button>Upload and process</button></div></form>
+              <div id="documents-list" class="list-stack" style="margin-top:18px"></div>
+            </section>
+            <section id="integrations-card" class="card span-6" data-view-panel="integrations" hidden aria-labelledby="integrations-heading">
+              <div class="card-header"><div><h2 id="integrations-heading">Data integrations</h2><p>Manage approved read-only database configurations.</p></div></div>
+              <form id="integration-form"><label for="integration-name">Integration name</label><input id="integration-name" required><label for="integration-secret">Server-managed secret reference</label><input id="integration-secret" required><p class="field-hint">Secret values are resolved server-side and are never returned here.</p><div class="form-grid"><div><label for="integration-host">Approved database host</label><input id="integration-host" required></div><div><label for="integration-port">Port</label><input id="integration-port" type="number" value="5432" required></div><div><label for="integration-database">Database</label><input id="integration-database" required></div><div><label for="integration-username">Read-only username</label><input id="integration-username" required></div><div class="full"><label for="integration-table">Source table</label><input id="integration-table" required></div></div><div class="form-actions"><button>Create configuration</button></div></form>
+              <p class="notice">A saved configuration does not mean a live integration is connected.</p><div id="integrations-list" class="list-stack"></div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+  </section>
+  <script>
+    const sidebarTabs = [...document.querySelectorAll('.sidebar [data-view-tab]')];
+    const viewPanels = [...document.querySelectorAll('[data-view-panel]')];
+    const selectWorkspaceView = view => {
+      const selected = sidebarTabs.find(tab => tab.dataset.viewTab === view && !tab.hidden);
+      if (!selected) return;
+      sidebarTabs.forEach(tab => {
+        const isCurrent = tab === selected;
+        tab.classList.toggle('active', isCurrent);
+        if (isCurrent) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
+      });
+      viewPanels.forEach(panel => { panel.hidden = panel.dataset.viewPanel !== view; });
+      const panel = document.getElementById('tenant-tabpanel');
+      panel.setAttribute('aria-label', `${selected.textContent.trim()} view`);
+      if (view === 'audit') document.getElementById('audit-card').style.display = 'block';
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.body.classList.remove('sidebar-open');
+      document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false');
+    };
+    window.selectWorkspaceView = selectWorkspaceView;
+    sidebarTabs.forEach(tab => tab.addEventListener('click', () => selectWorkspaceView(tab.dataset.viewTab)));
+    document.querySelectorAll('[data-open-view]').forEach(button => button.addEventListener('click', () => selectWorkspaceView(button.dataset.openView)));
+    document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
+    document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
+  </script>
   <script src="/dashboard/app.js" defer></script>
 </body>
 </html>
