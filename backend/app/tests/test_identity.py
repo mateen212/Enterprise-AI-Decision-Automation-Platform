@@ -148,7 +148,9 @@ def test_authenticated_tenant_can_submit_all_six_request_categories(client):
         assert response.json()["request_type"] == expected_type
         assert response.json()["status"] == "submitted"
         assert response.json()["workflow_support"] == (
-            "purchase_request" if expected_type == "purchase_request" else "intake_only"
+            "purchase_request" if expected_type == "purchase_request" else
+            "manual_complaint_triage" if expected_type == "customer_complaint" else
+            "intake_only"
         )
 
     listed = client.get("/api/v1/dashboard/requests", headers=headers)

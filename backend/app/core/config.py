@@ -132,6 +132,11 @@ class Settings(BaseSettings):
         alias="EMBEDDING_CACHE_DIR",
     )
 
+    embedding_local_files_only: bool = Field(
+        default=False,
+        alias="EMBEDDING_LOCAL_FILES_ONLY",
+    )
+
     model_artifact_root: str = Field(
         default="/app/models/artifacts/classifiers",
         alias="MODEL_ARTIFACT_ROOT",

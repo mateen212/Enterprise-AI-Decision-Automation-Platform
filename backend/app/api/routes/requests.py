@@ -200,8 +200,9 @@ def create_business_request(
         "status": request.status,
         "payload": request.payload,
         "workflow_support": (
-            "purchase_request" if request.request_type == "purchase_request"
-            else "intake_only"
+            "purchase_request" if request.request_type == "purchase_request" else
+            "manual_complaint_triage" if request.request_type == "customer_complaint" else
+            "intake_only"
         ),
         "created_at": request.created_at,
     }

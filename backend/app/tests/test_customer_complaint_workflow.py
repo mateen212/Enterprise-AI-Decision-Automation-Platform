@@ -1,4 +1,5 @@
 from uuid import uuid4
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -7,6 +8,7 @@ from sqlalchemy.pool import StaticPool
 from fastapi.testclient import TestClient
 
 from backend.app.db.base import Base
+from backend.app.audit import service as audit_service
 from backend.app.db.session import get_db
 from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
 from backend.app.main import app
@@ -196,7 +198,32 @@ def test_resolution_actions_and_escalation_are_enforced(complaint_db, monkeypatc
         resolve_complaint(db, tenant.id, approver.id, request.id, "close_with_response", "No")
     resolved = resolve_complaint(db, tenant.id, approver.id, request.id, "escalate", "Escalated")
     assert resolved["action"] == "escalate"
+    assert resolved["status"] == "in_review"
+    assert resolved["escalation_status"] == "escalated"
     assert request.status == "in_review"
+    event = db.scalar(select(RequestEvent).where(RequestEvent.event_type == "complaint_escalated"))
+    assert event.event_data["escalation_status"] == "escalated"
+    audit = db.scalar(select(AuditLog).where(AuditLog.event_type == "complaint_escalated"))
+    assert audit.outcome == "escalated"
+    with pytest.raises(ComplaintError, match="already been escalated"):
+        resolve_complaint(db, tenant.id, approver.id, request.id, "escalate", "Duplicate escalation")
+
+
+def test_authorized_reviewer_cannot_escalate_when_policy_prohibits_it(complaint_db, monkeypatch):
+    db, tenant, _, _, evaluator, approver, admin, _, request = complaint_db
+    policy = upsert_complaint_policy(db, tenant.id, admin.id, {
+        "default_outcome": "require_human_review",
+        "default_required_reviewer_roles": ["approver"],
+        "default_allowed_resolution_actions": ["close_with_response"],
+        "rules": [],
+    }, "v2")
+    activate_complaint_policy(db, tenant.id, admin.id, policy.id)
+    monkeypatch.setattr(complaint_service, "retrieve_chunks", lambda *args, **kwargs: [])
+    process_complaint(db, tenant.id, evaluator.id, request.id)
+    review_complaint(db, tenant.id, approver.id, request.id, "approve", "Ready for permitted resolution")
+    with pytest.raises(ComplaintError, match="prohibited by policy"):
+        resolve_complaint(db, tenant.id, approver.id, request.id, "escalate", "Policy does not allow escalation")
+    assert not db.scalar(select(RequestEvent).where(RequestEvent.event_type == "complaint_escalated"))
 
 
 def test_missing_or_invalid_policy_fails_closed(complaint_db, monkeypatch):
@@ -407,6 +434,12 @@ def test_complaint_policy_http_management_is_tenant_admin_only(complaint_db):
         app.dependency_overrides.clear()
 
 
+def test_complaint_policy_dashboard_uses_configure_route_method():
+    response = TestClient(app).get("/dashboard/app.js")
+    assert response.status_code == 200
+    assert 'api("/api/v1/policies/complaints", { ...json({ version: $("complaint-policy-version").value, rules }), method: "PUT" })' in response.text
+
+
 def test_owner_cannot_review_or_resolve_and_cross_tenant_is_hidden(complaint_db, monkeypatch):
     db, tenant, other_tenant, owner, evaluator, _, _, outsider, request = complaint_db
     monkeypatch.setattr(complaint_service, "retrieve_chunks", lambda *args, **kwargs: [])
@@ -492,3 +525,242 @@ def test_complaint_api_lifecycle_and_dashboard_history(complaint_db, monkeypatch
         assert detail.json()["request"]["status"] == "completed"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_denied_api_operations_are_audited_in_actor_tenant_only(complaint_db, monkeypatch):
+    db, tenant, tenant_b, owner, evaluator, _, admin, outsider, request = complaint_db
+    monkeypatch.setattr(complaint_service, "retrieve_chunks", lambda *args, **kwargs: [])
+    current = {"user": evaluator}
+    current_tenant = {"id": tenant.id}
+
+    def override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: current["user"]
+    app.dependency_overrides[get_current_tenant_id] = lambda: current_tenant["id"]
+    try:
+        client = TestClient(app)
+        process_complaint(db, tenant.id, evaluator.id, request.id)
+
+        current["user"] = owner
+        policy_rules = {
+            "default_outcome": "require_human_review",
+            "default_required_reviewer_roles": ["approver"],
+            "default_allowed_resolution_actions": ["close_with_response"],
+            "rules": [],
+        }
+        policy_denied = client.put(
+            "/api/v1/policies/complaints",
+            json={"version": "v2", "rules": policy_rules},
+        )
+        assert policy_denied.status_code == 403
+        review_denied = client.post(
+            f"/api/v1/complaints/{request.id}/review",
+            json={"outcome": "approve", "comment": "Owner cannot approve"},
+        )
+        assert review_denied.status_code == 403
+        resolution_denied = client.post(
+            f"/api/v1/complaints/{request.id}/resolve",
+            json={"action": "escalate", "comment": "Owner cannot escalate"},
+        )
+        assert resolution_denied.status_code == 403
+
+        owner_events = db.scalars(select(AuditLog).where(
+            AuditLog.tenant_id == tenant.id,
+            AuditLog.actor_user_id == owner.id,
+            AuditLog.event_type == "security_operation_denied",
+        )).all()
+        assert len(owner_events) == 3
+        assert {row.outcome for row in owner_events} == {"denied"}
+        assert all(row.created_at and row.entity_type == "security_attempt" for row in owner_events)
+        actions = {row.metadata_json["action"] for row in owner_events}
+        assert actions == {"complaint_policy_modify", "complaint_review", "complaint_resolution"}
+        assert all(row.metadata_json["resource_type"] in {"complaint", "complaint_policy"} for row in owner_events)
+        assert {row.request_id for row in owner_events if row.metadata_json["resource_type"] == "complaint"} == {request.id}
+
+        admin_role = db.scalar(select(Role).where(Role.name == "admin"))
+        db.add(UserRole(tenant_id=tenant_b.id, user_id=outsider.id, role_id=admin_role.id))
+        db.commit()
+        current["user"] = outsider
+        current_tenant["id"] = tenant_b.id
+        hidden_detail = client.get(f"/api/v1/dashboard/requests/{request.id}")
+        assert hidden_detail.status_code == 404
+        hidden_processing = client.post(f"/api/v1/complaints/{request.id}/process", json={})
+        assert hidden_processing.status_code == 404
+        cross_tenant_policy = client.post(f"/api/v1/policies/complaints/{db.scalar(select(Policy).where(Policy.tenant_id == tenant.id, Policy.active.is_(True))).id}/activate")
+        assert cross_tenant_policy.status_code == 404
+
+        beta_events = db.scalars(select(AuditLog).where(
+            AuditLog.tenant_id == tenant_b.id,
+            AuditLog.actor_user_id == outsider.id,
+            AuditLog.event_type == "security_operation_denied",
+        )).all()
+        assert len(beta_events) == 3
+        assert all(row.request_id is None for row in beta_events)
+        assert all(row.metadata_json.get("tenant_id") is None for row in beta_events)
+        assert all(row.entity_id == request.id or row.entity_type == "security_attempt" for row in beta_events)
+        assert not db.scalar(select(AuditLog).where(
+            AuditLog.tenant_id == tenant.id,
+            AuditLog.actor_user_id == outsider.id,
+            AuditLog.event_type == "security_operation_denied",
+        ))
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_denial_audit_failure_preserves_forbidden_response(complaint_db, monkeypatch):
+    db, tenant, _, owner, _, _, _, _, _ = complaint_db
+    current = {"user": owner}
+
+    def override_db():
+        yield db
+
+    def audit_failure(*args, **kwargs):
+        raise RuntimeError("synthetic audit store outage")
+
+    monkeypatch.setattr(audit_service, "append_audit_event", audit_failure)
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: current["user"]
+    app.dependency_overrides[get_current_tenant_id] = lambda: tenant.id
+    try:
+        response = TestClient(app).put("/api/v1/policies/complaints", json={
+            "version": "v2",
+            "rules": {
+                "default_outcome": "require_human_review",
+                "default_required_reviewer_roles": ["approver"],
+                "default_allowed_resolution_actions": ["close_with_response"],
+                "rules": [],
+            },
+        })
+        assert response.status_code == 403
+        assert not db.scalar(select(AuditLog).where(AuditLog.event_type == "security_operation_denied"))
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_complaint_intake_handoff_escalation_and_dashboard_consistency(complaint_db, monkeypatch):
+    db, tenant, _, owner, evaluator, approver, admin, _, _ = complaint_db
+    current = {"user": owner}
+
+    def override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: current["user"]
+    app.dependency_overrides[get_current_tenant_id] = lambda: tenant.id
+    try:
+        client = TestClient(app)
+        created = client.post("/api/v1/requests", json={
+            "request_type": "customer_complaint",
+            "payload": {
+                "title": "Synthetic escalation intake",
+                "description": "Synthetic safety injury complaint",
+                "category_details": {
+                    "customer_reference": "case-synthetic-phase4",
+                    "product_or_service": "Synthetic device",
+                    "severity": "critical",
+                    "customer_impact": 5,
+                    "evidence": [],
+                },
+            },
+        })
+        assert created.status_code == 201
+        request_id = created.json()["id"]
+        assert created.json()["status"] == "submitted"
+        assert created.json()["workflow_support"] == "manual_complaint_triage"
+
+        monkeypatch.setattr(complaint_service, "retrieve_chunks", lambda *args, **kwargs: (
+            (_ for _ in ()).throw(knowledge_service.EmbeddingUnavailable(
+                "Embedding model is not available in the local cache while offline mode is enabled"
+            ))
+        ))
+        current["user"] = evaluator
+        processed = client.post(f"/api/v1/complaints/{request_id}/process", json={})
+        assert processed.status_code == 200
+        assert processed.json()["status"] == "in_review"
+        assert processed.json()["knowledge_status"] == "unavailable"
+        assert "local cache" in processed.json()["knowledge_error"]
+
+        current["user"] = approver
+        reviewed = client.post(f"/api/v1/complaints/{request_id}/review", json={
+            "outcome": "approve", "comment": "Synthetic escalation reviewed",
+        })
+        assert reviewed.status_code == 200
+        escalated = client.post(f"/api/v1/complaints/{request_id}/resolve", json={
+            "action": "escalate", "comment": "Escalate to specialist queue",
+        })
+        assert escalated.status_code == 200
+        assert escalated.json()["status"] == "in_review"
+        assert escalated.json()["escalation_status"] == "escalated"
+
+        current["user"] = admin
+        detail = client.get(f"/api/v1/dashboard/requests/{request_id}")
+        assert detail.status_code == 200
+        assert detail.json()["request"]["status"] == "in_review"
+        assert detail.json()["request"]["escalation_status"] == "escalated"
+        assert detail.json()["events"][-1]["event_type"] == "complaint_escalated"
+        audit_events = client.get(f"/api/v1/audit?request_id={request_id}").json()["items"]
+        escalation_audit = next(row for row in audit_events if row["event_type"] == "complaint_escalated")
+        assert escalation_audit["outcome"] == "escalated"
+        assert escalation_audit["actor_user_id"] == str(approver.id)
+
+        listed = client.get("/api/v1/dashboard/requests").json()["items"]
+        row = next(item for item in listed if item["id"] == request_id)
+        assert row["status"] == "in_review" and row["escalation_status"] == "escalated"
+        script = client.get("/dashboard/app.js").text
+        assert "category workflow is not available yet" not in script
+        assert "manual_complaint_triage" in script
+        assert "Complaint triage failed" in script
+        assert "/api/v1/complaints/${encodeURIComponent(requestId)}/process" in script
+
+        current["user"] = approver
+        closed = client.post(f"/api/v1/complaints/{request_id}/resolve", json={
+            "action": "close_with_response", "comment": "Synthetic response after escalation",
+        })
+        assert closed.status_code == 200
+        assert closed.json()["status"] == "completed"
+        assert closed.json()["escalation_status"] == "escalated"
+        current["user"] = admin
+        final_detail = client.get(f"/api/v1/dashboard/requests/{request_id}").json()
+        assert final_detail["request"]["status"] == "completed"
+        assert final_detail["request"]["escalation_status"] == "escalated"
+        final_audit = client.get(f"/api/v1/audit?request_id={request_id}").json()["items"]
+        final_resolution = next(row for row in final_audit if row["event_type"] == "complaint_resolved")
+        assert final_resolution["outcome"] == "completed"
+        assert final_resolution["metadata"]["escalation_status"] == "escalated"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_embedding_model_honors_local_only_and_reports_cache_miss(monkeypatch):
+    settings = SimpleNamespace(
+        embedding_model_name="sentence-transformers/all-MiniLM-L6-v2",
+        embedding_cache_dir="/synthetic/model-cache",
+        embedding_local_files_only=True,
+    )
+    monkeypatch.setattr(knowledge_service, "get_settings", lambda: settings)
+    constructor = {}
+
+    class CachedModel:
+        def __init__(self, model_name, **kwargs):
+            constructor["model_name"] = model_name
+            constructor.update(kwargs)
+
+    knowledge_service._embedding_model.cache_clear()
+    monkeypatch.setattr(knowledge_service, "SentenceTransformer", CachedModel)
+    try:
+        knowledge_service._embedding_model()
+        assert constructor["local_files_only"] is True
+        assert constructor["cache_folder"] == settings.embedding_cache_dir
+    finally:
+        knowledge_service._embedding_model.cache_clear()
+
+    class MissingModel:
+        def __init__(self, *args, **kwargs):
+            raise OSError("synthetic cache miss")
+
+    monkeypatch.setattr(knowledge_service, "SentenceTransformer", MissingModel)
+    with pytest.raises(knowledge_service.EmbeddingUnavailable, match="local cache"):
+        knowledge_service.embed_texts(["synthetic offline query"])
+    knowledge_service._embedding_model.cache_clear()

@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from uuid import UUID
 
@@ -20,10 +21,11 @@ from backend.app.models import (
 
 
 _ALLOWED_METADATA_KEYS = {
-    "action_type", "attempt", "correlation_id", "decision_id", "event",
+    "action", "action_type", "attempt", "correlation_id", "decision_id", "event",
     "failure_code", "from_state", "model_id", "model_version", "outcome",
     "policy_id", "policy_version", "previous_state", "purchase_order_id",
-    "reason", "request_id", "result", "schema_version", "status", "step",
+    "reason", "reason_code", "request_id", "resource_type", "result",
+    "schema_version", "status", "step", "escalation_status", "http_status",
     "task_type", "to_state", "workflow_id", "workflow_version",
         "row_count", "train_count", "validation_count", "test_count",
         "snapshot_hash", "report_id", "observed_count", "model_version",
@@ -85,6 +87,57 @@ def append_audit_event(
     )
     db.add(record)
     return record
+
+
+def record_security_denial(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+    resource_type: str,
+    resource_id: UUID,
+    related_request_id: UUID | None = None,
+    action: str,
+    reason_code: str,
+    source: str,
+) -> AuditLog | None:
+    """Best-effort, tenant-scoped audit of a denied API operation.
+
+    Only the authenticated actor's tenant is recorded. The supplied opaque
+    resource UUID is stored as the audit entity ID; no resource data or
+    owning tenant is queried or copied into the event.
+    """
+    correlation_id = current_correlation_id()
+    try:
+        record = append_audit_event(
+            db,
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            entity_type="security_attempt",
+            entity_id=resource_id,
+            event_type="security_operation_denied",
+            source=source,
+            metadata={
+                "action": action,
+                "resource_type": resource_type,
+                "reason_code": reason_code,
+                "http_status": 403 if reason_code == "forbidden" else 404,
+            },
+            request_id=related_request_id,
+            outcome="denied",
+            correlation_id=correlation_id,
+        )
+        db.commit()
+        return record
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logging.getLogger(__name__).exception(
+            "Could not persist a security denial audit event"
+        )
+        return None
 
 
 def list_audit_events(

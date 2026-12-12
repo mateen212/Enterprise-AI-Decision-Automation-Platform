@@ -110,6 +110,7 @@ h1, h2, h3, p { margin-top: 0; }
 .notice { margin: 12px 0; padding: 11px 13px; border: 1px solid #dce7fb; border-radius: 9px; color: #425b84; background: #f3f7ff; font-size: 12px; }
 .notice.error { border-color: #f3cccc; color: #8f2d35; background: var(--red-wash); }
 .notice.success { border-color: #cee8da; color: #226749; background: var(--green-wash); }
+.notice.warning { border-color: #ead9ae; color: #72551d; background: #fff8e8; }
 .muted { color: var(--ink-faint); }
 .empty-state { padding: 27px 16px; border: 1px dashed #d7deea; border-radius: 11px; color: var(--ink-faint); text-align: center; font-size: 13px; }
 .empty-state strong { display: block; margin-bottom: 4px; color: var(--ink-soft); font-size: 13px; }

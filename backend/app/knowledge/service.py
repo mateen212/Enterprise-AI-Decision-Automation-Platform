@@ -43,6 +43,7 @@ def _embedding_model() -> SentenceTransformer:
         settings.embedding_model_name,
         device="cpu",
         cache_folder=settings.embedding_cache_dir,
+        local_files_only=settings.embedding_local_files_only,
     )
 
 
@@ -119,7 +120,15 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
             show_progress_bar=False,
         )
     except (HfHubHTTPError, OSError, RuntimeError) as error:
-        raise EmbeddingUnavailable("Local embedding model is unavailable") from error
+        settings = get_settings()
+        if settings.embedding_local_files_only:
+            message = (
+                f"Embedding model '{settings.embedding_model_name}' is not available "
+                "in the local cache while EMBEDDING_LOCAL_FILES_ONLY is enabled"
+            )
+        else:
+            message = "Local embedding model is unavailable"
+        raise EmbeddingUnavailable(message) from error
     if vectors.shape != (len(texts), EMBEDDING_DIMENSIONS):
         raise RuntimeError("Embedding model returned an unexpected vector shape")
     return vectors.tolist()

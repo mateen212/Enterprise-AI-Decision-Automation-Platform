@@ -229,6 +229,6 @@
     document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
     document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
   </script>
-  <script src="/dashboard/app.js?v=20261212-complaint-policy" defer></script>
+  <script src="/dashboard/app.js?v=20261212-complaint-policy-put" defer></script>
 </body>
 </html>

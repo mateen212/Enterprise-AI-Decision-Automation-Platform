@@ -27,6 +27,7 @@ from backend.app.decisions.service import (
 )
 from datetime import datetime
 from backend.app.db.session import get_db
+from backend.app.audit.service import record_security_denial
 from backend.app.identity.dependencies import (
     get_current_tenant_id,
     get_current_user,
@@ -229,6 +230,11 @@ def configure_complaint_policy(
     try:
         policy = upsert_complaint_policy(db, tenant_id, current_user.id, body.rules, body.version)
     except DecisionForbidden as error:
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="complaint_policy", resource_id=tenant_id,
+            action="complaint_policy_modify", reason_code="forbidden", source="policy_api",
+        )
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -245,8 +251,18 @@ def activate_complaint_policy_route(
     try:
         return _policy_response(activate_complaint_policy(db, tenant_id, current_user.id, policy_id))
     except DecisionForbidden as error:
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="complaint_policy", resource_id=policy_id,
+            action="complaint_policy_activate", reason_code="forbidden", source="policy_api",
+        )
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionNotFound as error:
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="complaint_policy", resource_id=policy_id,
+            action="complaint_policy_activate", reason_code="not_found_or_cross_tenant", source="policy_api",
+        )
         raise HTTPException(status_code=404, detail=str(error)) from error
     except DecisionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -262,8 +278,18 @@ def deactivate_complaint_policy_route(
     try:
         return _policy_response(deactivate_complaint_policy(db, tenant_id, current_user.id, policy_id))
     except DecisionForbidden as error:
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="complaint_policy", resource_id=policy_id,
+            action="complaint_policy_deactivate", reason_code="forbidden", source="policy_api",
+        )
         raise HTTPException(status_code=403, detail=str(error)) from error
     except DecisionNotFound as error:
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="complaint_policy", resource_id=policy_id,
+            action="complaint_policy_deactivate", reason_code="not_found_or_cross_tenant", source="policy_api",
+        )
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 

@@ -50,7 +50,15 @@ def _event(db, tenant_id, request_id, actor_id, event_type, data, previous_state
         db, tenant_id=tenant_id, actor_user_id=actor_id,
         entity_type="business_request", entity_id=request_id,
         event_type=event_type, source="complaint_workflow", request_id=request_id,
-        metadata={"status": data.get("status"), "outcome": data.get("outcome")},
+        metadata={
+            "status": data.get("status"),
+            "outcome": data.get("outcome") or data.get("action"),
+            "action": data.get("action"),
+            "escalation_status": data.get("escalation_status"),
+            "policy_id": data.get("policy_id"),
+            "policy_version": data.get("policy_version"),
+        },
+        outcome=data.get("outcome") or data.get("action"),
     )
 
 
@@ -73,11 +81,13 @@ def process_complaint(db: Session, tenant_id: UUID, actor_id: UUID, request_id: 
     }.items() if any(term in description for term in terms)), "service")
     evidence = []
     retrieval_status = "no_tenant_evidence"
+    retrieval_error = None
     try:
         evidence = retrieve_chunks(db, tenant_id, request.payload["description"], limit=3)
         retrieval_status = "retrieved" if evidence else "no_tenant_evidence"
-    except (EmbeddingUnavailable, KnowledgeSearchUnavailable):
+    except (EmbeddingUnavailable, KnowledgeSearchUnavailable) as error:
         retrieval_status = "unavailable"
+        retrieval_error = str(error)
     try:
         policy_evaluation = evaluate_complaint_policy(db, tenant_id, {
             "classification": category,
@@ -97,6 +107,11 @@ def process_complaint(db: Session, tenant_id: UUID, actor_id: UUID, request_id: 
             policy_evaluation["policy_id"], policy_evaluation["policy_version"]
         ):
             raise ComplaintError("Complaint was already processed under the active policy")
+    prior_escalation = db.scalar(select(RequestEvent.id).where(
+        RequestEvent.tenant_id == tenant_id,
+        RequestEvent.request_id == request.id,
+        RequestEvent.event_type == "complaint_escalated",
+    ).limit(1))
     outcome = policy_evaluation["outcome"]
     recommendation = "escalate_for_human_review" if outcome == "escalate" else outcome
     result = {
@@ -111,11 +126,14 @@ def process_complaint(db: Session, tenant_id: UUID, actor_id: UUID, request_id: 
         "policy_evaluation": policy_evaluation,
         "explanation": policy_evaluation["explanation"],
         "knowledge_status": retrieval_status,
+        "knowledge_error": retrieval_error,
+        "escalation_status": "escalated" if prior_escalation else None,
         "evidence": [{"document_id": str(item["document_id"]), "chunk_id": str(item["chunk_id"]), "title": item["title"], "version": item["version"]} for item in evidence],
         "processed_at": datetime.now(timezone.utc).isoformat(),
     }
     previous_state = request.status
     request.status = "rejected" if outcome == "reject" else "in_review"
+    result["status"] = request.status
     _event(db, tenant_id, request_id, actor.id, "complaint_processed", {"status": request.status, **result}, previous_state)
     db.commit()
     return result
@@ -172,13 +190,40 @@ def resolve_complaint(db: Session, tenant_id: UUID, actor_id: UUID, request_id: 
         raise ComplaintError("An approved, in-review complaint is required before resolution")
     if action not in {"close_with_response", "escalate"} or not comment.strip():
         raise ComplaintError("A supported resolution action and comment are required")
+
+    latest_processing = db.scalar(select(RequestEvent).where(
+        RequestEvent.tenant_id == tenant_id,
+        RequestEvent.request_id == request_id,
+        RequestEvent.event_type == "complaint_processed",
+    ).order_by(RequestEvent.created_at.desc(), RequestEvent.id.desc()).limit(1))
+    latest_escalation = db.scalar(select(RequestEvent).where(
+        RequestEvent.tenant_id == tenant_id,
+        RequestEvent.request_id == request_id,
+        RequestEvent.event_type == "complaint_escalated",
+    ).order_by(RequestEvent.created_at.desc(), RequestEvent.id.desc()).limit(1))
+    if action == "escalate":
+        if (latest_escalation is not None and latest_processing is not None
+                and (latest_escalation.event_data or {}).get("processing_event_id")
+                == str(latest_processing.id)):
+            raise ComplaintError("Complaint has already been escalated for this evaluation")
+
     previous_state = request.status
     request.status = "completed" if action == "close_with_response" else "in_review"
-    _event(db, tenant_id, request_id, actor.id, "complaint_resolved", {
+    escalation_status = "escalated" if action == "escalate" or latest_escalation is not None else None
+    _event(db, tenant_id, request_id, actor.id,
+        "complaint_escalated" if action == "escalate" else "complaint_resolved", {
         "action": action, "status": request.status, "comment": comment.strip()[:1000],
+        "outcome": "escalated" if action == "escalate" else "completed",
+        "escalation_status": escalation_status,
+        "policy_id": evaluation["policy_id"],
+        "policy_version": evaluation["policy_version"],
+        "processing_event_id": str(latest_processing.id) if latest_processing else None,
     }, previous_state)
     db.commit()
-    return {"request_id": str(request.id), "status": request.status, "action": action}
+    return {
+        "request_id": str(request.id), "status": request.status, "action": action,
+        "escalation_status": escalation_status,
+    }
 
 
 def _current_policy_evaluation(db: Session, tenant_id: UUID, request: BusinessRequest) -> dict:

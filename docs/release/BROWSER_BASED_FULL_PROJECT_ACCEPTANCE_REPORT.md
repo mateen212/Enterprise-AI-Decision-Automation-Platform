@@ -1,5 +1,7 @@
 # Browser-Based Full Project Acceptance Report
 
+> **Continuation note (2026-12-12):** This report has a new Modules 7–9 customer-complaint acceptance addendum at the end. That addendum supersedes only the earlier complaint workflow status and test counts; the purchase-request, ML, RAG and LLM evidence below remains the historical 2026-12-11 record.
+
 **Date:** 2026-12-11  
 **Repository:** `/Users/dev/projects/enterprise-ai-platform`  
 **Branch / HEAD at continuation start:** `main` / `12d4dd745a702ad26e8c597ccdbabce06e700a6a`
@@ -131,3 +133,171 @@ Tracked modified files:
 - `docs/release/BROWSER_BASED_FULL_PROJECT_ACCEPTANCE_REPORT.md`
 
 No migration file was changed or added. The browser upload created one untracked runtime document file at `data/knowledge/47d201b7-44e8-4f45-81d9-159b0ef5389e/312f95919cf741b38ee10ffab8201497.bin`; it is preserved and was not added to Git. This file is local document content, not a source change. Model artifacts and screenshots are local runtime/evidence artifacts and are not listed as tracked files.
+
+---
+
+## Modules 7–9 customer complaint acceptance addendum — 2026-12-12
+
+### Scope and safety
+
+This continuation used the isolated complaint acceptance stack (`complaint-acceptance-api`, `complaint-acceptance-db`, and `complaint-acceptance-gateway`). The database was tmpfs-backed and migrated to `d2471c9e83aa`. The API/frontend source mounts were read-only. The persistent containers `enterprise-ai-api` and `enterprise-ai-db` and the `enterprise-ai-platform_postgres_data` volume were not used for writes or tests. No external service or AWS resource was contacted. The browser session later returned to sign-in; no private credentials were recovered, printed, or reused.
+
+### Browser scenario results
+
+| Scenario | Result | Observed evidence / limitation |
+|---|---|---|
+| Tenant complaint policy create and activation | **PASS** | Through the tenant dashboard, created and activated policy `v1.0` with two executable rules; UI displayed active version, default `require_human_review`, and required `approver` role. |
+| Policy save defect | **FIXED / browser rechecked** | Initial dashboard POST returned 405 because API exposes PUT. Frontend now sends PUT and cache-busts the script; policy draft save and activation succeeded in the browser. |
+| Missing-evidence rule | **PASS** | Synthetic high-priority product-quality complaint lacking receipt/product photo processed to `request_information`; UI showed the matched `high_product_evidence` rule, missing evidence, required approver, and no allowed resolution action. |
+| Evidence-satisfying rule | **PASS** | A second synthetic complaint declaring the required evidence processed to `require_human_review`; UI showed the same matched rule and allowed `close_with_response` / `escalate`. |
+| Owner self-review denial | **PASS** | As complaint owner, attempted approve through dashboard; API/UI rejected with “A non-owner with a policy-required reviewer role is required”; request remained `in_review`. |
+| Owner resolution denial | **PASS** | As complaint owner, attempted `close_with_response`; API/UI rejected with “Complaint resolution requires a non-owner with a policy-required role.” |
+| Authorized approver review | **PASS, with status caveat** | Synthetic approver submitted an approve review through the dashboard and a review event appeared. Request remained `in_review` pending the separate resolution action. |
+| Authorized resolution | **PASS** | The same non-owner approver performed allowed `close_with_response`; dashboard showed request `completed`. |
+| Invalid intake, reject, request-information, escalation, stale-policy race, direct cross-tenant object access, unauthorized policy API mutation | **NOT VERIFIED IN BROWSER** | No browser session remained after sign-out, and no credentials were recovered. Isolated tests cover multiple service/API denial and lifecycle cases, but that is not browser evidence. |
+| Complaint workflow automatically starts from submission | **NOT IMPLEMENTED / staged** | Intake UI states the category workflow is unavailable at submission. Processing (`Triage`), review and resolution are separate user-triggered calls. This is not an automatically orchestrated complaint pipeline. |
+| Complaint-specific RAG and LLM analysis | **NOT VERIFIED / unavailable** | Complaint processing displayed knowledge unavailable. No complaint-specific LLM analysis was run or fabricated. |
+
+The browser evidence is limited to synthetic records in the disposable environment. The approval action records review but leaves the complaint `in_review` until a separate resolution call; this split is reflected in current behavior. Browser verification did not establish that approval alone changes the status or permits all downstream actions under every policy race.
+
+### Defect and changes
+
+The dashboard submitted complaint-policy configuration with POST while the backend route is PUT. Corrected the dashboard request method and changed its cache-busting query string so the browser loads the corrected script. Added a regression test that checks the served dashboard JavaScript includes the PUT request. The initial test assertion itself expected the wrong JavaScript expression and failed; that assertion was corrected before the successful rerun.
+
+Files changed in this continuation:
+
+- `frontend/app.js`
+- `frontend/index.html`
+- `backend/app/tests/test_customer_complaint_workflow.py`
+- `docs/release/BROWSER_BASED_FULL_PROJECT_ACCEPTANCE_REPORT.md`
+
+### Test evidence
+
+Command, run inside the isolated acceptance API container from `/app`:
+
+```text
+python -m pytest -q -p no:cacheprovider backend/app/tests/test_customer_complaint_workflow.py backend/app/tests/test_purchase_request_workflow.py backend/app/tests/test_mock_purchase_order_automation.py -k 'not test_postgres'
+```
+
+Result: **56 passed, 5 deselected, 3 warnings in 31.32s; exit code 0.** The tests use SQLite in-memory fixtures; tests whose names contain `test_postgres` were excluded. The first run had 1 failed assertion (55 passed, 5 deselected); after correcting the test's expected source expression, the rerun passed. No full test suite or PostgreSQL integration test was run in this continuation.
+
+### Git and database state at addendum
+
+- Branch: `main`; HEAD was recorded at task start as `7833b850fc0ed71fbd8299fb953854634ea6764c`.
+- No staged or untracked source changes were observed at task start. Current unstaged files are listed above; no commit or push was made.
+- The complaint acceptance database was at Alembic head `d2471c9e83aa`; its database container used a 1 GB tmpfs and had no Docker volume mounts. The three temporary complaint containers and their two temporary networks were removed after testing; the disposable database contents were discarded with that container.
+- The persistent development database was not modified during this continuation. Its revision was not queried during this continuation.
+- Browser/API activity created only synthetic records in the disposable complaint database. After removing the temporary test stack, `enterprise-ai-api` and `enterprise-ai-db` were confirmed still running; the database's existing named volume remained attached. No persistent database operation was run.
+
+### Verdict
+
+**PARTIAL.** The browser proved policy activation, matching-rule outcomes, missing-evidence blocking, owner self-review/resolution denials, an authorized approver review and allowed resolution. It did not prove the full requested complaint acceptance set, automatic end-to-end orchestration, browser-based tenant isolation, every denial path, or complaint-specific RAG/LLM behavior. The focused isolated regression suites passed, but PostgreSQL-specific tests and the full repository suite were not run.
+
+---
+
+## Complaint workflow final acceptance continuation — 2026-12-12
+
+### Environment and scope
+
+- The existing disposable stack was present at continuation start: `complaint-final-api`, `complaint-final-db`, `complaint-final-gateway`, and internal network `complaint-final-net`. The database had only a 1 GB tmpfs mount and no Docker volume mounts. API source mounts (`backend`, `frontend`, and `alembic.ini`) were read-only.
+- The browser automation surface reported that local browser access was unavailable in this chat. Therefore the scenarios below were exercised through the isolated local HTTP API and dashboard detail/list APIs; they are **not browser-verified**. No screenshots were captured in this continuation.
+- All test identities, complaints, and policies were synthetic. No AWS or production service was accessed. No persistent development database operation or migration was run.
+- Complaint processing triggered the configured embedding library’s automatic Hugging Face metadata lookup. The API container was on an internal Docker network; DNS resolution failed and no external connection succeeded. This environment limitation delayed one processing response. Further processing retries were avoided once the failure was identified.
+
+### Scenario results
+
+| Scenario | Result | Evidence and boundary |
+|---|---|---|
+| Invalid complaint submission | **API PASS; browser unverified** | `POST /api/v1/requests` with required `category_details` omitted returned HTTP 422. The earlier browser addendum also observed a validation message for this case. |
+| Direct cross-tenant complaint detail | **API PASS; browser unverified** | Beta administrator requesting Alpha complaint detail returned HTTP 404. |
+| Cross-tenant complaint processing | **API PASS; browser unverified** | Beta administrator processing the Alpha complaint returned HTTP 404. |
+| Cross-tenant policy visibility | **API PASS; browser unverified** | Beta’s scoped complaint policy list returned HTTP 200 with zero Alpha policies. Activating Alpha’s policy ID as Beta returned HTTP 404. |
+| Unauthorized policy modification | **API PASS; browser unverified** | Alpha employee attempting complaint policy configuration returned HTTP 403. A version string outside the supported `v<major>[.<minor>]` form returned HTTP 422; no such draft was created. |
+| Unauthorized review and resolution | **API PASS; browser unverified** | Complaint owner attempting approve and close returned HTTP 403 for both operations. These failures did not append complaint timeline events. |
+| Critical complaint escalation | **API PASS; browser unverified** | Critical synthetic complaint classified `critical`, policy outcome `escalate`, reviewer approval returned HTTP 200, and resolution action `escalate` returned HTTP 200 with resulting status `in_review`. |
+| Stale policy evaluation and approval | **API PASS; browser unverified** | After approval/escalation under `v1.0`, tenant admin created and activated `v2.0`. A subsequent review attempt and close resolution against the old evaluation each returned HTTP 409: “The complaint policy changed after evaluation; process it again”. Status stayed `in_review`. |
+| Audit for successful and denied operations | **PARTIAL** | Audit/timeline contain `complaint_processed`, `complaint_reviewed`, and `complaint_resolved` for successful stages. Beta’s audit query for an Alpha complaint returned zero events. Denied review, resolution, cross-tenant access and stale-policy attempts did not produce complaint timeline events or denial audit records. The implementation therefore records successful complaint lifecycle events but not these denied attempts. |
+| Dashboard status display | **API PASS; rendered UI unverified** | Authenticated dashboard detail returned `in_review` after escalation and again after stale review/resolution denials; its event timeline reflected the successful process/review/escalation stages. The page rendering itself could not be checked without browser access. |
+| Complaint-specific RAG status | **BLOCKED / not fully verified** | Processing output reached policy evaluation, but the model metadata lookup could not resolve from the internal-only environment. No external result was used or fabricated. |
+
+### Processing/orchestration finding
+
+Complaint submission is staged separately from triage: creation stores a complaint in `submitted`; an evaluator/admin must invoke processing (`POST /api/v1/complaints/{request_id}/process`); review and resolution are separate calls. There is no automatic complaint background orchestration in the exercised path. The earlier browser session showed an evaluator `Triage` action, while the post-submit message said the category workflow was not available at intake. This makes the next action available to evaluators but gives submitters an inconsistent status message. No background worker or orchestration behavior was added.
+
+### Automated test result
+
+Command, run in the isolated acceptance API container against in-memory SQLite fixtures; PostgreSQL-named tests excluded:
+
+```text
+python -m pytest -q -p no:cacheprovider backend/app/tests/test_customer_complaint_workflow.py backend/app/tests/test_purchase_request_workflow.py backend/app/tests/test_mock_purchase_order_automation.py -k 'not test_postgres'
+```
+
+Result: **56 passed, 5 deselected, 3 warnings in 23.38s; exit code 0.** The three warnings are dependency deprecation warnings for `builtins.Backend`, `builtins.BuildLayout`, and `builtins.DigestAlgorithm`. This is a focused regression run, not the full suite or PostgreSQL integration suite.
+
+### Cleanup and persistent environment check
+
+- Removed only the acceptance-created containers `complaint-final-gateway`, `complaint-final-api`, `complaint-final-db` and network `complaint-final-net`. No Docker volume was created for this stack; the disposable database contents were discarded with its tmpfs container.
+- After cleanup, `enterprise-ai-api` was still running and healthy, `/health` returned HTTP 200, and `enterprise-ai-db` was still running and healthy with its existing `enterprise-ai-platform_postgres_data` mount. No query or write was made against that database, so its current Alembic revision and row contents were not re-read.
+- No source file was changed in this continuation. The report itself was updated. Existing prior modifications were preserved; nothing was staged, committed, pushed, reset, or discarded.
+
+### Git state and verdict
+
+- Branch / HEAD: `main` / `7833b850fc0ed71fbd8299fb953854634ea6764c`.
+- Existing unstaged modifications: `backend/app/tests/test_customer_complaint_workflow.py`, `frontend/app.js`, `frontend/index.html`, and this report. No staged or untracked changes were present at final inspection. `git diff --check` returned exit code 0.
+
+**Verdict: PARTIAL.** API-level denial, escalation, stale-policy rejection, successful audit history, and dashboard-detail status were verified against disposable data. The browser tool was unavailable, so rendered dashboard outcomes were not verified in this continuation. Complaint processing also encountered the blocked embedding metadata lookup; full browser acceptance, fresh RAG-backed processing, and denied-operation audit records remain unverified or absent.
+
+---
+
+## Phase 4 — Complaint workflow hardening — 2026-12-12
+
+### Implementation changes
+
+- Escalation remains a request in `in_review`, consistent with the shared request status model. A successful escalation now persists an explicit `complaint_escalated` request event and audit event, returns `escalation_status: escalated`, stores the approver, policy version, status and outcome, and is surfaced in dashboard list/detail responses as “in review · escalated”. If subsequently closed, API/dashboard/audit retain the historical escalation marker alongside `completed`. A second escalation against the same processing event is rejected. The policy still must allow escalation, and review/resolution still require an authorized non-owner reviewer. No migration was needed.
+- Denied complaint processing/review/resolution, complaint-policy modification/activation/deactivation, and concealed dashboard object access now write `security_operation_denied` audit events. Events are stored in the authenticated caller’s tenant with actor, timestamp, action, outcome, response status and an opaque resource UUID. Cross-tenant attempts do not include target tenant or target request data; they are not linked to the foreign request timeline. Same-tenant review/resolution denials appear in that complaint’s audit timeline. Audit persistence failure is rolled back and does not change the route’s denial response. One helper call per denied route avoids duplicate records; caller-supplied correlation IDs do not suppress later attempts.
+- Complaint intake now returns `workflow_support: manual_complaint_triage`; the UI tells submitters the status remains `submitted` until an administrator or decision evaluator selects **Triage**. Triage calls the existing complaint process endpoint. On success the UI refreshes and opens the detail/history view, and reports the resulting status and knowledge availability. On failure it displays the API error. The general intake-only message no longer says complaint workflow is unavailable.
+- Added `EMBEDDING_LOCAL_FILES_ONLY` configuration, passed to `SentenceTransformer(local_files_only=...)`. When enabled, a cached model can load without network lookup; a cache miss is returned as an explicit `EmbeddingUnavailable` message. Complaint processing records `knowledge_status: unavailable` and the safe error message rather than claiming retrieval succeeded. The model cache was inspected read-only: the configured `all-MiniLM-L6-v2` cache contained only a `.no_exist` marker and no model snapshot/weights. The test runner also set `HF_HUB_OFFLINE=1` and had no network.
+
+### API and automated acceptance
+
+Focused synthetic API tests cover intake-to-manual-triage handoff, processing failure detail, escalation event/audit/dashboard consistency, duplicate and policy-prohibited escalation, unauthorized escalation, tenant-scoped denial audits, audit failure behavior, offline model loading/cache-miss handling, and purchase-workflow regression. The local browser inventory returned `Browsers: Error: Local browser access is unavailable for this chat`; browser acceptance is therefore **incomplete**.
+
+Final test command executed in a fresh, disposable container with `--network none`, read-only source mounts, `HF_HUB_OFFLINE=1`, and an isolated SQLite URL:
+
+```text
+python -m pytest -q -p no:cacheprovider backend/app/tests/test_customer_complaint_workflow.py backend/app/tests/test_purchase_request_workflow.py backend/app/tests/test_mock_purchase_order_automation.py backend/app/tests/test_identity.py -k 'not test_postgres'
+```
+
+**Result: 77 passed, 5 deselected, 3 warnings in 28.43s; exit code 0.** The deselected tests are PostgreSQL-named tests; no PostgreSQL integration suite was run. The 3 warnings were dependency deprecations for `builtins.Backend`, `builtins.BuildLayout`, and `builtins.DigestAlgorithm`. `node --check frontend/app.js`, `node --check frontend/platform.js`, and `git diff --check` also passed.
+
+Two earlier test harness attempts did not pass: the first used in-memory SQLite with the application’s PostgreSQL pool options and failed during collection; the next run against the already-running development app served stale frontend assets and had 2 static-asset assertion failures. The final fresh container mounted the current source read-only and passed. These harness failures did not connect to or modify PostgreSQL.
+
+### Runtime and safety state
+
+- No browser scenario or live-app runtime acceptance is claimed. The focused `TestClient` tests exercised API and dashboard response contracts on synthetic SQLite data. No model was downloaded and no external connection was available to the test container.
+- No migrations, source uploads, deployments, AWS calls, commits, or pushes occurred. The persistent `enterprise-ai-db` container remained healthy with its pre-existing `enterprise-ai-platform_postgres_data` mount. `enterprise-ai-api` remained healthy and `/health` returned HTTP 200. The persistent database revision and row contents were not queried.
+- The network-disabled test runner used Docker `--rm`; it left no container, network, or volume behind. No complaint acceptance database/container was created for this phase.
+
+### Files changed in Phase 4
+
+- `.env.example`
+- `backend/app/api/routes/complaints.py`
+- `backend/app/api/routes/dashboard.py`
+- `backend/app/api/routes/decisions.py`
+- `backend/app/api/routes/requests.py`
+- `backend/app/audit/service.py`
+- `backend/app/core/config.py`
+- `backend/app/knowledge/service.py`
+- `backend/app/requests/complaints.py`
+- `backend/app/tests/test_customer_complaint_workflow.py`
+- `backend/app/tests/test_identity.py`
+- `frontend/app.js`
+- `frontend/styles.css`
+- `docs/release/BROWSER_BASED_FULL_PROJECT_ACCEPTANCE_REPORT.md`
+
+### Git state and verdict
+
+- Branch / HEAD remained `main` / `7833b850fc0ed71fbd8299fb953854634ea6764c`.
+- The initial state had four unstaged modified files and no staged changes. At final inspection, Git showed staged deltas in `.env.example`, `backend/app/tests/test_customer_complaint_workflow.py`, this report, `frontend/app.js`, and `frontend/index.html`; `backend/app/tests/test_customer_complaint_workflow.py` and `frontend/app.js` also had unstaged deltas. Other unstaged files are the Phase 4 implementation/test files listed above. No untracked files were reported. No staging, commit, reset, or push command was run during this phase; the observed staged state was preserved.
+
+**Verdict: API-VERIFIED / BROWSER-INCOMPLETE.** API tests verify the new transition, audit, handoff and offline contracts. A live browser check remains necessary to prove the rendered complaint list/detail and triage message, and the configured embedding model is not cached in the inspected local cache.

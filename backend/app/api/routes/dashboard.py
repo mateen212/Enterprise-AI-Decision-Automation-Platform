@@ -5,6 +5,7 @@ from sqlalchemy import func, select, cast, Text
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
+from backend.app.audit.service import record_security_denial
 from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
 from backend.app.identity.service import get_user_roles
 from backend.app.models import (
@@ -16,12 +17,13 @@ from backend.app.models import (
 router = APIRouter(prefix="/api/v1/dashboard", tags=["Dashboard"])
 
 
-def _request_summary(request: BusinessRequest) -> dict:
+def _request_summary(request: BusinessRequest, escalation_status: str | None = None) -> dict:
     payload = request.payload or {}
     return {
         "id": str(request.id),
         "request_type": request.request_type,
         "status": request.status,
+        "escalation_status": escalation_status,
         "title": payload.get("title"),
         "amount": payload.get("amount"),
         "currency": payload.get("currency"),
@@ -53,7 +55,17 @@ def dashboard_requests(
     rows = db.scalars(statement.order_by(
         BusinessRequest.created_at.desc(), BusinessRequest.id.desc()
     ).offset(offset).limit(limit)).all()
-    return {"items": [_request_summary(row) for row in rows], "limit": limit, "offset": offset}
+    request_ids = [row.id for row in rows if row.request_type == "customer_complaint"]
+    escalated_ids = set(db.scalars(select(RequestEvent.request_id).where(
+        RequestEvent.tenant_id == tenant_id,
+        RequestEvent.request_id.in_(request_ids),
+        RequestEvent.event_type == "complaint_escalated",
+    )).all()) if request_ids else set()
+    return {
+        "items": [_request_summary(row, "escalated" if row.id in escalated_ids else None) for row in rows],
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/requests/{request_id}")
@@ -69,12 +81,25 @@ def dashboard_request_detail(
     ))
     if request is None:
         from fastapi import HTTPException
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="business_request", resource_id=request_id,
+            action="dashboard_request_detail", reason_code="not_found_or_cross_tenant",
+            source="dashboard_api",
+        )
         raise HTTPException(status_code=404, detail="Request not found")
     roles = set(get_user_roles(db, current_user.id, tenant_id))
     if request.submitted_by != current_user.id and not roles.intersection(
         {"admin", "approver", "decision_evaluator", "auditor"}
     ):
         from fastapi import HTTPException
+        record_security_denial(
+            db, tenant_id=tenant_id, actor_user_id=current_user.id,
+            resource_type="business_request", resource_id=request_id,
+            related_request_id=request_id,
+            action="dashboard_request_detail", reason_code="not_visible_to_actor",
+            source="dashboard_api",
+        )
         raise HTTPException(status_code=404, detail="Request not found")
     runs = db.scalars(select(WorkflowRun).where(
         WorkflowRun.tenant_id == tenant_id, WorkflowRun.request_id == request_id,
@@ -98,8 +123,11 @@ def dashboard_request_detail(
         RequestEvent.tenant_id == tenant_id,
         RequestEvent.request_id == request_id,
     ).order_by(RequestEvent.created_at.asc(), RequestEvent.id.asc())).all()
+    escalation_status = "escalated" if any(
+        event.event_type == "complaint_escalated" for event in request_events
+    ) else None
     return {
-        "request": _request_summary(request),
+        "request": _request_summary(request, escalation_status),
         "events": [{
             "event_type": row.event_type,
             "created_at": row.created_at,
