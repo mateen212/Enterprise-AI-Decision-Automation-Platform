@@ -172,6 +172,22 @@
                 <div class="form-actions"><button>Save complaint policy draft</button></div>
               </form>
               <div id="complaint-policies-list" class="list-stack" style="margin-top:20px"></div>
+              <hr>
+              <div class="card-header"><div><h3 id="financial-policy-heading">Financial transaction policy</h3><p>Every transaction requires an independent human approval. The mock execution endpoint never contacts a payment system.</p></div><span class="badge warning">Fail closed</span></div>
+              <form id="financial-policy-form">
+                <label for="financial-policy-version">Policy version</label><input id="financial-policy-version" maxlength="40" placeholder="v1" required>
+                <label for="financial-policy-rules">Limits and ordered risk rules (JSON)</label><textarea id="financial-policy-rules" rows="10" required>{
+  "maximum_amount": 25000,
+  "restricted_currencies": [],
+  "required_reviewer_roles": ["approver"],
+  "risk_rules": [
+    {"id": "high_value", "when": {"amount_min": 5000}, "risk_level": "high", "explanation": "High value transfer requires review."}
+  ]
+}</textarea>
+                <p class="field-hint">Maximum amount and restricted currency are hard policy blocks. All other cases require human review. Only existing admin/approver roles are accepted.</p>
+                <div class="form-actions"><button>Save financial policy draft</button></div>
+              </form>
+              <div id="financial-policies-list" class="list-stack" style="margin-top:20px"></div>
             </section>
             <section id="documents-card" class="card span-6" data-view-panel="documents" hidden aria-labelledby="documents-heading">
               <div class="card-header"><div><h2 id="documents-heading">Knowledge documents</h2><p>Upload a tenant policy or reference document for processing.</p></div></div>

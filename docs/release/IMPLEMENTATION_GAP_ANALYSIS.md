@@ -1,0 +1,155 @@
+# Enterprise AI Platform — Implementation Gap Analysis
+
+**Audit phase:** Phase 1 — repository/source baseline  
+**Inspection date:** 2026-12-12 (Asia/Karachi)  
+**Repository:** `/Users/dev/projects/enterprise-ai-platform`  
+**Branch / HEAD at inspection:** `main` / `9a1e31ec0c911ba5fbd25d21f93da28de1c791fc`  
+**Scope:** source and documentation inspection only. No tests, migrations, database queries, container mutations, AWS calls, uploads, commits, or pushes were performed for this audit. Docker was used only to list existing container and volume names/status; no existing resource was changed.
+
+## 1. Executive finding
+
+The repository is a modular FastAPI application with a shared multi-tenant data model, authentication and role checks, request intake, a staged purchase-request workflow, deterministic purchase decisions and approvals, mock purchase-order automation, a complaint-specific policy/review/resolution path, data ingestion, knowledge retrieval, purchase-risk ML, purchase LLM analysis, platform and tenant administration, monitoring, Docker Compose files, and substantial design/release documentation.
+
+It is **not yet the six-workflow platform described in the master project prompt**. Only purchase requests have a workflow orchestration service from validation through the AI processing handoff. Complaints have their own manual triage, policy, review, resolution, and escalation service. Financial transactions, employee requests, vendor invoices, and operational issues currently have category-specific intake validation and generic storage but no matching end-to-end processing, decision, approval, execution, or lifecycle service. The dashboard's other request categories are explicitly presented as intake only.
+
+The AWS architecture and operating guidance are design documents. The repository contains no Terraform files or AWS provisioning implementation. AWS services have not been provisioned or tested here.
+
+**Current readiness assessment: NOT READY for the prompt's full six-workflow acceptance criteria.** This is a source-based assessment, not a production security certification.
+
+## 2. Git and repository baseline
+
+- Branch: `main`, tracking `origin/main`, no ahead/behind marker at inspection.
+- HEAD: `9a1e31ec0c911ba5fbd25d21f93da28de1c791fc` (`wor`).
+- Staged/unstaged tracked changes: none reported by `git status --short --branch`.
+- Untracked files: none reported at inspection.
+- The complaint handover is present at `docs/complaints/COMPLAINT_WORKFLOW_TECHNICAL_HANDOVER.md` and is tracked in the current tree.
+- Top-level implementation areas include `backend/app`, `backend/migrations`, `frontend`, `data`, `models`, `infra`, `scripts`, `.github`, and `docs`.
+- `data/knowledge/` contains a tracked binary object. Its contents were not opened. Confirm its provenance, synthetic/test status, and whether the repository should carry it before any artifact cleanup; this audit did not alter it.
+- Existing source layout and documentation inventory were obtained with file-list inspection. Sensitive `.env` files and the pre-existing `sds.txt` were not opened.
+
+## 3. Implemented / partial / missing / unverified matrix
+
+| Area | Status | Evidence and gap |
+|---|---|---|
+| Shared request intake | **Implemented baseline** | `backend/app/api/routes/requests.py` accepts six canonical request types, validates common title/description and category fields, derives tenant and submitter from authenticated identity, and writes `BusinessRequest` plus `RequestEvent`. Intake is not equivalent to an implemented workflow. |
+| Identity and tenant administration | **Implemented, further security verification needed** | `backend/app/identity/`, `backend/app/api/routes/platform_admin.py`, `tenant_admin.py`, and `test_platform_administration.py` implement platform bootstrap/login, tenant administration, invitations, user status and roles. Email delivery and broader production session/security controls are not demonstrated by source inventory alone. Cross-tenant authorization remains application-enforced; PostgreSQL RLS is not implemented according to current ADR/security docs. |
+| Purchase requests | **Most complete workflow; verification incomplete at current HEAD** | `backend/app/workflows/service.py` implements a staged purchase workflow with request/tenant checks, ML prediction, knowledge retrieval, LLM analysis, and a decision handoff. `backend/app/decisions/service.py` implements purchase policy/decision/approval operations. `backend/app/automation/mock_purchase_order.py` implements mock execution, idempotency and reconciliation behavior. No real procurement provider is present. Current full-suite or browser acceptance was not run in this audit. |
+| Customer complaints | **Substantial, manually staged, incomplete loop** | `backend/app/requests/complaints.py` implements keyword classification/priority, best-effort tenant RAG, active tenant policy evaluation, review, resolution, escalation, stale-policy checks and events. API routes are in `backend/app/api/routes/complaints.py`. There is no complaint-specific LLM path. Evidence is submitted as labels, not verified attachments. The handover documents that `request_information` has no evidence-supply/resume path and browser acceptance remains incomplete. |
+| Financial transactions | **Partial: locally implemented policy/review/mock lifecycle; acceptance incomplete** | `backend/app/requests/financial_transactions.py` now evaluates tenant-scoped financial policy, records decisions/events/audit, requires independent review, and performs only an idempotent mock action. `backend/app/api/routes/financial_transactions.py` exposes policy, processing, review and mock-execution routes. Dashboard controls were added. This has focused SQLite/API tests but no PostgreSQL or browser acceptance; no real transfer/payment integration exists. |
+| Employee requests | **Intake only** | Intake validates request kind and basic leave/access details. No dedicated HR policy, manager routing, leave balance, approval or mock HR execution lifecycle was found. Employee data access/privacy controls for such a workflow remain to be designed and tested. |
+| Vendor invoices | **Intake only** | Intake validates vendor ID, invoice number/date, amount and currency. No invoice duplicate/matching/risk/approval/accounting execution service was found. No OCR implementation was found in the inspected ingestion/knowledge service inventory; do not claim OCR or extraction. |
+| Operational issues | **Intake only** | Intake validates affected service and severity. No incident classification/SLA/assignment/policy/approval/incident adapter lifecycle was found. |
+| Deterministic decisions | **Partial, purchase and complaint only** | `backend/app/decisions/service.py` contains purchase and complaint rules. No workflow-specific deterministic policy evaluators for the other four categories were found. Policies must remain separate from actor authorization. |
+| Approvals | **Partial, purchase and complaint semantics differ** | Purchase approvals are represented by `ApprovalTask`; complaints use complaint review events and policy-role checks. No common multi-workflow approval abstraction or complete manager/finance multi-level acceptance was found. |
+| Audit and history | **Implemented foundation; full lifecycle coverage not proven** | `AuditLog`, request/workflow events and audit routes exist. Complaint successful and denied operations have targeted audits; purchase services also write audit events. The audit coverage of future workflow paths and full privacy/retention properties still requires tests and operational policy. |
+| CSV/database data ingestion | **Implemented for configured import path; provider scope limited** | `backend/app/data_ingestion/` contains CSV parsing, preview, validation, import lifecycle and PostgreSQL connector code. The connector enforces read-only semantics and host validation according to its implementation/docs. It is data ingestion, not six workflow execution. |
+| RAG / knowledge | **Implemented component, runtime availability unverified** | `backend/app/knowledge/service.py` parses supported documents, chunks/embeds, stores metadata/chunks and tenant-filters pgvector search. Existing report says the configured local embedding weights were not cached at that time. A successful live current-HEAD PostgreSQL retrieval was not tested in this audit. |
+| Traditional ML | **Purchase-risk scope** | `backend/app/ml/service.py` has training, activation and purchase prediction code; ML governance endpoints/tests exist. No ML task implementation for complaint/finance/HR/invoice/operations was found. Current model artifact availability and current runtime prediction were not verified. |
+| LLM | **Purchase analysis scope** | `backend/app/llm/provider.py` and `service.py` provide a provider boundary and structured purchase-request analysis. It is not complaint analysis and does not grant authority. Ollama/provider availability and successful current runtime analysis were not verified. |
+| Agent orchestration | **Not evidenced as an agent framework** | `backend/app/agents/` contains README/init entries, while purchase orchestration is a custom state machine in `backend/app/workflows/service.py`. No LangGraph/CrewAI execution implementation was found. Avoid describing the current implementation as autonomous agents. |
+| Frontend | **Partial** | Static JavaScript dashboard supports identity/admin features, request forms, policy/document/import/integration surfaces, purchase actions, and complaint triage/review/resolution. `frontend/app.js` explicitly shows other request types as intake only; full six-workflow queues/actions, accessible end-to-end review journeys, and browser acceptance are incomplete. |
+| Integration adapters | **Partial; mock/local only for actions** | `backend/app/automation/mock_purchase_order.py` is a mock purchase order executor. `backend/app/integrations/postgres_connector.py` is a read-only data connector. No real ERP/HR/accounting/payment/support/incident adapters were found. S3 knowledge storage is optional code per deployment docs but not AWS-runtime-tested. |
+| Monitoring | **Basic implementation** | `backend/app/monitoring/metrics.py`, health/readiness and monitoring routes provide local metrics/health. Centralized cloud monitoring, alert delivery, SLOs and incident response are not deployed or tested. |
+| Database/migrations | **Migration history present; current clean-upgrade unverified here** | 23 revision files are present under `backend/migrations/versions`; their `down_revision` links form a single linear chain ending at `d2471c9e83aa_tenant_user_administration` (revision `d2471c9e83aa`). Migration files were read for IDs/dependencies only, not executed. The current database revision is intentionally unknown and was not queried. |
+| Docker/local runtime | **Configuration present; clean local startup not tested in this audit** | `docker-compose.yml`, `docker-compose.production.yml`, development and production Dockerfiles are present. Production Compose is hardened with a read-only root filesystem, dropped capabilities, health check and persistent app-data volumes. A clean-start, migration, restore, and end-to-end Compose rehearsal was not run. |
+| CI | **Workflow present; current CI result unverified** | `.github/workflows/modules-10-12-ci.yml` includes a disposable pgvector PostgreSQL service, Alembic upgrade, pytest, JavaScript/settings checks, production Compose validation and Docker build. It was not run in this audit, and there is only one workflow file in the current repository inventory. |
+| AWS deployment | **Design only; package incomplete** | `docs/architecture/AWS_DEPLOYMENT_ARCHITECTURE.md` and `docs/operations/AWS_DEPLOYMENT_RUNBOOK.md` describe a candidate architecture and explicitly say Terraform is not authored. No `.tf` files were found. AWS account/region/quotas, exact service compatibility, pricing, migration, deployment, rollback, and runtime behavior are unverified. No AWS call was made. |
+| Testing documentation | **Missing required files** | `docs/testing/TEST_STRATEGY.md` and `docs/testing/ACCEPTANCE_TEST_REPORT.md` do not appear in the repository inventory. Test files exist under `backend/app/tests/`; test quality and current-HEAD pass status are not established by discovery alone. |
+| Learning/documentation package | **Partial** | Architecture, module, workflow, security, operations and complaint handover docs exist. Required `docs/learning/PROJECT_LEARNING_GUIDE.md`, `docs/release/FINAL_IMPLEMENTATION_REPORT.md`, and several exact requested docs are absent (see section 6). Existing documents include plans/reports and should be reconciled to source before being treated as evidence. |
+
+## 4. Six workflow findings
+
+### Purchase requests
+
+The only full orchestrated workflow found. `backend/app/workflows/service.py` defines ordered workflow steps for validation, tenant context, ML prediction, knowledge retrieval, LLM analysis and decision handoff. Decision and approval API routes are in `backend/app/api/routes/decisions.py`; purchase-order execution/reconciliation is in `backend/app/api/routes/automation.py` and `backend/app/automation/mock_purchase_order.py`. Action execution is mock-only. The master prompt's requirement for multi-level approval should be checked against current assignment/approval semantics and tested rather than assumed.
+
+### Customer complaints
+
+Separate manual service, not integrated into the purchase workflow state machine. It has executable tenant policy rules and human review/resolution controls. It uses deterministic keyword classification, attempts pgvector retrieval, and has no complaint-specific LLM analysis. The source and test coverage are summarized in `docs/complaints/COMPLAINT_WORKFLOW_TECHNICAL_HANDOVER.md`. Important known limitations include the incomplete request-information continuation path, unavailable local embedding weights as last reported, and incomplete browser acceptance.
+
+### Financial transactions, employee requests, vendor invoices, operational issues
+
+The request schema validates category-specific fields, and the shared request table persists them. The frontend has form examples/hints. The dashboard explicitly identifies non-purchase/non-complaint categories as “Intake only.” No corresponding workflow route/service, policy evaluator, approval lifecycle, mock execution adapter, or workflow-specific history model was found in the current source inventory. The requirements for these four categories therefore remain unimplemented beyond intake validation/storage.
+
+## 5. Data, AI, architecture, and security observations
+
+- The core SQLAlchemy model file is `backend/app/models/entities.py`; it defines tenants, users/roles, generic requests/events, policies, documents/chunks, ML/LLM records, purchase workflow runs/tasks, decisions/approval tasks, integrations/imports, automation actions, and audits. Many entities are tenant-scoped with composite foreign keys/indexes. There are no separate per-domain transaction, invoice, HR leave, or incident lifecycle models in the inspected model inventory.
+- PostgreSQL/pgvector is the intended primary database and vector store. RLS is not present in the migration/model inventory and ADR-009 describes RLS as a future defense-in-depth choice; do not claim database-enforced tenant isolation.
+- Identity and business-layer queries use tenant-scoped application filters. This needs adversarial PostgreSQL tests for every new data family, direct ID access, and connection reuse before any RLS claim.
+- The current ML/LLM separation is present in purchase processing. Neither an LLM nor a model is a permission source. Keep deterministic policy and actor authorization independent.
+- The current local knowledge model default is `sentence-transformers/all-MiniLM-L6-v2`. The prior complaint acceptance report says its inspected local cache lacked weights; current cache/runtime was not checked in this audit.
+- A tracked binary under `data/knowledge/` may be an uploaded document artifact. Its contents and provenance were not inspected. It requires ownership/data-classification review before distribution/deployment packaging.
+- There is no durable workflow worker/queue found. Purchase workflow steps execute through request-triggered service code; complaint triage is user-triggered.
+- Source configuration confirms development and production Compose differ. Production image runs as a non-root user and uses production dependencies; production Compose provides persistent knowledge/model volumes but does not configure AWS deployment.
+
+## 6. Required documentation / deployment assets missing
+
+Present documents include general architecture, ERD, API contracts, security/tenancy, seven architecture concept docs, six workflow descriptions, ADRs, operational runbooks, release/security reports, and the complaint handover. The following specifically requested deliverables were not found at the inspected paths:
+
+- `docs/architecture/SYSTEM_ARCHITECTURE.md`
+- `docs/architecture/DATA_ARCHITECTURE.md`
+- `docs/architecture/AI_ML_ARCHITECTURE.md`
+- `docs/architecture/SECURITY_ARCHITECTURE.md`
+- `docs/architecture/TECHNOLOGY_SELECTION.md`
+- `docs/workflows/WORKFLOW_DOCUMENTATION.md`
+- `docs/testing/TEST_STRATEGY.md`
+- `docs/testing/ACCEPTANCE_TEST_REPORT.md`
+- `docs/deployment/AWS_DEPLOYMENT_GUIDE.md`
+- `docs/deployment/COST_ESTIMATION.md`
+- `docs/operations/MONITORING_AND_TROUBLESHOOTING.md`
+- `docs/learning/PROJECT_LEARNING_GUIDE.md`
+- `docs/release/FINAL_IMPLEMENTATION_REPORT.md`
+- Terraform modules/environment variables/IAM templates: no Terraform files found.
+
+Existing overlapping docs should be consolidated or cross-linked rather than copied into conflicting duplicate references. Existing architecture and AWS docs should be corrected to the implementation as features are added.
+
+## 7. Test and runtime evidence
+
+No tests were executed during the read-only Phase 1 inspection itself. After that audit, a current-source isolated test baseline was run as the start of verification work.
+
+The latest complaint report records a historical focused run of 77 passed, 5 deselected, 3 warnings, exit code 0, using an isolated SQLite test container with PostgreSQL-named tests excluded. That is not PostgreSQL integration verification and is not proof for current HEAD.
+
+**Current-source isolated baseline after Phase 1:**
+
+```text
+python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests
+189 passed, 41 skipped, 3 warnings in 37.05s; exit code 0
+```
+
+The suite ran in a temporary `--network none` container based on the already available `enterprise-ai-platform-api` image, with current `backend/` and `frontend/` bind-mounted read-only. The app's `DATABASE_URL` was overridden to a temporary SQLite file under the container's temporary filesystem, `M3_TEST_DATABASE_URL` was unset, and embedding/model/document paths were temporary. The 41 skipped cases require PostgreSQL or an isolated PostgreSQL test URL; this run is not PostgreSQL integration verification.
+
+The first container test attempt used the running API container, whose packaged frontend was stale, and reported 186 passed, 41 skipped, 3 failed. A second run mounted the current frontend and reported 187 passed, 41 skipped, 2 failed: one static-asset assertion pinned to an old cache-buster and the slow-handshake timing assertion exceeded its bound under the full-suite load. The cache-buster test was corrected to match the current `frontend/index.html`; the timing test passed when rerun alone; the final full isolated run then passed as above. One initial run also had a complaint policy assertion failure that did not reproduce in the current-source isolated full run or as a single test. No application defect was inferred from that non-reproducing failure.
+
+The persistent development database was not queried or modified. The temporary Docker test container used `--rm` and network isolation; no persistent volume was attached. The already-running `enterprise-ai-api`/database were not restarted or modified. Browser access and current browser acceptance were not attempted.
+
+## 8. Safe implementation sequence
+
+1. **Shared platform foundation:** establish a disposable PostgreSQL test fixture and current-HEAD CI baseline; consolidate tenant authorization, policy evaluation, approval/event patterns, and idempotent mock action interfaces only where reuse is demonstrably useful. Add security tests before adding new workflows.
+2. **Workflow contracts and models:** decide each workflow's minimal domain payload and state transitions; preserve the shared request model where practical and add forward-only migrations only for required lifecycle data. Add duplicate identity constraints and tenant-aware foreign keys.
+3. **Financial transactions:** implement deterministic risk/policy/review with a mock-only action. No payment calls. Test replay, duplicate references, limits, owner/role boundaries and cross-tenant object IDs.
+4. **Employee requests:** implement separate leave/access/reimbursement validation and policy routing with employee privacy/manager rules; mock HR effects and test role/owner boundaries.
+5. **Vendor invoices:** implement invoice state, duplicate detection, optional PO matching only where data exists, human review and mock accounting action. Explicitly exclude OCR unless separately implemented.
+6. **Operational issues:** implement severity, assignment/escalation state and mock incident action; define what SLA timers mean before claiming SLA tracking.
+7. **Complaint completion:** close the missing-information/resume path and ensure dashboard behavior; keep complaint LLM unclaimed unless implemented with structured evidence and tests.
+8. **AI capability hardening:** verify cached/offline embeddings and live pgvector retrieval in disposable PostgreSQL; add model/prompt/version evidence, safe provider outage behavior and cross-tenant retrieval tests. Add ML only where labeled data and evaluation support it.
+9. **Frontend and acceptance:** add per-workflow queues/details/actions; run backend and browser tests for each role and two tenants. Do not claim UI acceptance without browser evidence.
+10. **Local/CI and deployment:** run migrations and full tests on disposable PostgreSQL; clean local Compose rehearsal; create/validate IaC and manual AWS instructions only after region, budget, networking and operational decisions are documented. Never run `terraform apply` or access AWS as part of this authorization.
+11. **Learning and release handover:** create requested docs by consolidating actual implementation evidence, not by restating planned architecture.
+
+## 9. Phase 1 boundary and next checkpoint
+
+Phase 1 source inventory and gap analysis are recorded here. Subsequent implementation work added a financial transaction vertical slice and corrected the duplicate-intake conflict boundary. The appended implementation update below supersedes the original baseline only for files and behaviors explicitly named there. The remaining workflows and PostgreSQL/browser acceptance are still outstanding.
+
+## 10. Implementation update — financial transaction slice
+
+**Update date:** 2026-12-12. Source changes are local and uncommitted.
+
+- Added tenant-scoped financial policy validation/version activation, ordered risk-rule evaluation, independent human review, stale-policy checks, decision and audit history, and mock-only action execution with persisted idempotency in `backend/app/requests/financial_transactions.py`.
+- Added policy management and transaction process/review/mock-execution API routes in `backend/app/api/routes/financial_transactions.py`, registered by `backend/app/main.py`.
+- Added a financial policy editor and financial request actions/history to `frontend/index.html` and `frontend/app.js`.
+- Request intake now derives duplicate identity for financial transaction references and invoice identities in `backend/app/api/routes/requests.py`. The database uniqueness conflict is caught around `flush()` and `commit()` and returned as HTTP 409. This uses an existing column and requires no migration.
+- Added six isolated financial workflow tests in `backend/app/tests/test_financial_transaction_workflow.py`. Updated the six-category intake test expectation in `backend/app/tests/test_identity.py` and corrected a stale frontend cache-buster assertion in `backend/app/tests/test_audit_monitoring_and_model_governance.py`.
+
+**Verification:** focused financial tests: `6 passed, 3 warnings in 17.50s`; focused complaint, identity and financial regression set: `48 passed, 3 warnings in 17.90s`; full current-source suite: `195 passed, 41 skipped, 3 warnings in 34.28s`, exit code 0. The full-suite container used `--network none`, temporary SQLite and temporary artifact paths, read-only source binds, and no `M3_TEST_DATABASE_URL`; the 41 PostgreSQL-dependent tests were skipped. One earlier full run had a non-reproducing complaint policy effective-time failure; the complaint/identity/financial focused set and final full run passed. `node --check frontend/app.js` and `git diff --check` completed with exit code 0 in the final run.
+
+This does not complete or verify a six-workflow product. Financial policy behavior has not been exercised against PostgreSQL, browser UI, concurrent real database sessions, or an external financial provider. No migration was created or applied. The persistent development database, running application containers, AWS resources, and Git history were not changed; test containers were disposable and auto-removed.

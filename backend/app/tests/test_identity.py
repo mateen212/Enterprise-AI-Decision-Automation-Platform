@@ -150,6 +150,7 @@ def test_authenticated_tenant_can_submit_all_six_request_categories(client):
         assert response.json()["workflow_support"] == (
             "purchase_request" if expected_type == "purchase_request" else
             "manual_complaint_triage" if expected_type == "customer_complaint" else
+            "manual_financial_review" if expected_type == "financial_transaction" else
             "intake_only"
         )
 
