@@ -93,27 +93,35 @@ def _validate_category_details(request_type: str, payload: dict) -> None:
         payload["currency"] = currency.upper()
     if request_type == "employee_request":
         kind = details["request_kind"]
-        if kind not in {"leave", "system_access"}:
+        if not isinstance(kind, str) or kind not in {"leave", "system_access"}:
             raise ValueError("request_kind must be leave or system_access")
-        if kind == "system_access" and not details.get("requested_resource"):
-            raise ValueError("system_access requests require requested_resource")
+        if kind == "system_access":
+            resource = details.get("requested_resource")
+            if not isinstance(resource, str) or not resource.strip() or len(resource) > 120:
+                raise ValueError("system_access requests require a resource name of at most 120 characters")
+            details["requested_resource"] = resource.strip()
         if kind == "leave":
+            parsed = {}
             for field in ("start_date", "end_date"):
                 try:
-                    date.fromisoformat(details[field])
+                    if not isinstance(details[field], str):
+                        raise TypeError
+                    parsed[field] = date.fromisoformat(details[field])
                 except (KeyError, TypeError, ValueError) as error:
                     raise ValueError(f"leave requests require ISO {field}") from error
-            if details["end_date"] < details["start_date"]:
+            if parsed["end_date"] < parsed["start_date"]:
                 raise ValueError("end_date must not precede start_date")
     if request_type == "vendor_invoice":
         try:
             date.fromisoformat(details["invoice_date"])
         except (TypeError, ValueError) as error:
             raise ValueError("invoice_date must be an ISO date") from error
-    if request_type == "operational_issue" and details["severity"] not in {
-        "low", "medium", "high", "critical"
-    }:
-        raise ValueError("severity must be low, medium, high, or critical")
+        po = details.get("purchase_order", payload.get("purchase_order"))
+        if po is not None and (not isinstance(po, str) or not po.strip() or len(po) > 120):
+            raise ValueError("purchase_order must be a non-empty reference of at most 120 characters")
+    if request_type == "operational_issue":
+        if not isinstance(details["severity"], str) or details["severity"] not in {"low", "medium", "high", "critical"}:
+            raise ValueError("severity must be low, medium, high, or critical")
 
 
 class RequestCreate(BaseModel):
@@ -245,6 +253,9 @@ def create_business_request(
             "purchase_request" if request.request_type == "purchase_request" else
             "manual_complaint_triage" if request.request_type == "customer_complaint" else
             "manual_financial_review" if request.request_type == "financial_transaction" else
+            "manual_employee_review" if request.request_type == "employee_request" else
+            "manual_invoice_review" if request.request_type == "vendor_invoice" else
+            "manual_incident_review" if request.request_type == "operational_issue" else
             "intake_only"
         ),
         "created_at": request.created_at,

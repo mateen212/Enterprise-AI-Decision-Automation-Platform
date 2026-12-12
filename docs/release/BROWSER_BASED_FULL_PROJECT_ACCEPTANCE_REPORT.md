@@ -301,3 +301,19 @@ Two earlier test harness attempts did not pass: the first used in-memory SQLite 
 - The initial state had four unstaged modified files and no staged changes. At final inspection, Git showed staged deltas in `.env.example`, `backend/app/tests/test_customer_complaint_workflow.py`, this report, `frontend/app.js`, and `frontend/index.html`; `backend/app/tests/test_customer_complaint_workflow.py` and `frontend/app.js` also had unstaged deltas. Other unstaged files are the Phase 4 implementation/test files listed above. No untracked files were reported. No staging, commit, reset, or push command was run during this phase; the observed staged state was preserved.
 
 **Verdict: API-VERIFIED / BROWSER-INCOMPLETE.** API tests verify the new transition, audit, handoff and offline contracts. A live browser check remains necessary to prove the rendered complaint list/detail and triage message, and the configured embedding model is not cached in the inspected local cache.
+
+---
+
+## Local workflow implementation update — 2026-12-12
+
+This is a source/API test update, **not browser acceptance**. It supersedes the earlier “intake only” statements for employee requests, vendor invoices and operational issues only.
+
+- Employee requests now apply tenant policies for maximum leave duration and restricted system-access resources, require an independent role-based review, and support an idempotent mock HR resolution record.
+- Vendor invoices now apply tenant maximum amount and required PO-reference rules, prevent duplicate vendor/invoice identity intake, support reviewer information requests and owner PO-reference resubmission with old-decision supersession, and support an idempotent mock accounting disposition.
+- Operational issues now apply tenant severity rejection/escalation rules, expose escalation in dashboard list/detail data, require independent review, and support an idempotent mock incident disposition.
+- Shared domain API routes provide policy read/create/activate, process, review, invoice-information and mock-execution actions. Admin dashboard policy editors and request controls/history were added.
+- Existing shared SQLAlchemy tables were reused; no migration was created or applied. No external provider, HR, accounting, payment, incident or AWS system was contacted. The new actions are mock records only.
+
+Final focused domain workflow test file: **7 passed, 3 warnings in 13.99s**. An earlier combined regression selection (before the last validation assertions) reported **89 passed, 5 skipped, 3 warnings in 34.13s**. Final full suite command inside the disposable runner was `python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests`; result: **202 passed, 41 skipped, 3 warnings in 45.14s; exit code 0**. An earlier full run intermittently hit an existing complaint-review HTTP 409; the complaint case passed alone and in this final full run, and the assertion now includes the API error body. The 41 skipped full-suite cases depend on PostgreSQL; no PostgreSQL test is claimed. JavaScript syntax and diff whitespace checks passed (exit code 0).
+
+No browser interaction was performed for this update, so all dashboard behavior remains API/source verified and **browser acceptance is incomplete**. CSV import currently does not construct workflow-specific `category_details`; malformed imported rows fail safely during processing. The persistent development database was not queried or modified. No migrations, deployments, AWS calls, commits or pushes occurred. Existing browser evidence earlier in this report is historical and does not verify these new workflows.

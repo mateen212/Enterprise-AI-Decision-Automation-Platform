@@ -362,7 +362,7 @@ def test_dashboard_static_assets_are_served_same_origin():
     page = client.get("/dashboard/")
     script = client.get("/dashboard/app.js")
     assert page.status_code == 200
-    assert 'src="/dashboard/app.js?v=20261212-complaint-policy-put"' in page.text
+    assert 'src="/dashboard/app.js?v=20261213-domain-workflows"' in page.text
     assert script.status_code == 200
     assert "Authorization" in script.text
     assert "reject_policy_conflicts:" in script.text

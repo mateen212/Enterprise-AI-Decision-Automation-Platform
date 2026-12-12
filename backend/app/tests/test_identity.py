@@ -151,7 +151,9 @@ def test_authenticated_tenant_can_submit_all_six_request_categories(client):
             "purchase_request" if expected_type == "purchase_request" else
             "manual_complaint_triage" if expected_type == "customer_complaint" else
             "manual_financial_review" if expected_type == "financial_transaction" else
-            "intake_only"
+            "manual_employee_review" if expected_type == "employee_request" else
+            "manual_invoice_review" if expected_type == "vendor_invoice" else
+            "manual_incident_review" if expected_type == "operational_issue" else "intake_only"
         )
 
     listed = client.get("/api/v1/dashboard/requests", headers=headers)

@@ -512,7 +512,7 @@ def test_complaint_api_lifecycle_and_dashboard_history(complaint_db, monkeypatch
             f"/api/v1/complaints/{request.id}/review",
             json={"outcome": "approve", "comment": "Approved remedy"},
         )
-        assert reviewed.status_code == 200
+        assert reviewed.status_code == 200, reviewed.text
         resolved = client.post(
             f"/api/v1/complaints/{request.id}/resolve",
             json={"action": "close_with_response", "comment": "Replacement issued"},

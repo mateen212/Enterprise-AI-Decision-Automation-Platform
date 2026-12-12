@@ -189,6 +189,18 @@
               </form>
               <div id="financial-policies-list" class="list-stack" style="margin-top:20px"></div>
             </section>
+            <section class="card span-6" data-view-panel="policies" hidden aria-labelledby="employee-policy-heading">
+              <div class="card-header"><div><h3 id="employee-policy-heading">Employee request policy</h3><p>Leave duration and restricted access resources are checked deterministically. Every permitted request still needs an independent review.</p></div></div>
+              <form id="employee-policy-form"><label for="employee-policy-version">Policy version</label><input id="employee-policy-version" placeholder="v1" required><label for="employee-policy-rules">Rules (JSON)</label><textarea id="employee-policy-rules" rows="6" required>{"required_reviewer_roles":["approver"],"maximum_leave_days":20,"restricted_resources":[]}</textarea><div class="form-actions"><button>Save employee policy</button></div></form><div id="employee-policies-list" class="list-stack"></div>
+            </section>
+            <section class="card span-6" data-view-panel="policies" hidden aria-labelledby="invoice-policy-heading">
+              <div class="card-header"><div><h3 id="invoice-policy-heading">Vendor invoice policy</h3><p>Duplicate vendor/invoice identities are blocked. No OCR or external purchase-order lookup is performed.</p></div></div>
+              <form id="invoice-policy-form"><label for="invoice-policy-version">Policy version</label><input id="invoice-policy-version" placeholder="v1" required><label for="invoice-policy-rules">Rules (JSON)</label><textarea id="invoice-policy-rules" rows="6" required>{"required_reviewer_roles":["approver"],"maximum_amount":50000,"purchase_order_required":false}</textarea><div class="form-actions"><button>Save invoice policy</button></div></form><div id="invoice-policies-list" class="list-stack"></div>
+            </section>
+            <section class="card span-6" data-view-panel="policies" hidden aria-labelledby="operations-policy-heading">
+              <div class="card-header"><div><h3 id="operations-policy-heading">Operational issue policy</h3><p>Severity rules determine escalation or rejection. No incident-management system is contacted.</p></div></div>
+              <form id="operations-policy-form"><label for="operations-policy-version">Policy version</label><input id="operations-policy-version" placeholder="v1" required><label for="operations-policy-rules">Rules (JSON)</label><textarea id="operations-policy-rules" rows="6" required>{"required_reviewer_roles":["approver"],"escalate_severities":["high","critical"],"reject_severities":[]}</textarea><div class="form-actions"><button>Save issue policy</button></div></form><div id="operations-policies-list" class="list-stack"></div>
+            </section>
             <section id="documents-card" class="card span-6" data-view-panel="documents" hidden aria-labelledby="documents-heading">
               <div class="card-header"><div><h2 id="documents-heading">Knowledge documents</h2><p>Upload a tenant policy or reference document for processing.</p></div></div>
               <form id="document-form"><label for="document-title">Document title</label><input id="document-title" maxlength="300" placeholder="Procurement policy" required><label for="document-version">Version</label><input id="document-version" maxlength="40" placeholder="2026.1" required><label for="document-file">Policy or knowledge file</label><input id="document-file" type="file" accept=".txt,.pdf" required><p class="field-hint">Supported: UTF-8 TXT or text PDF.</p><div class="form-actions"><button>Upload and process</button></div></form>
@@ -245,6 +257,6 @@
     document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
     document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
   </script>
-  <script src="/dashboard/app.js?v=20261212-complaint-policy-put" defer></script>
+  <script src="/dashboard/app.js?v=20261213-domain-workflows" defer></script>
 </body>
 </html>

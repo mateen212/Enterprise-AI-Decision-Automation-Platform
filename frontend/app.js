@@ -45,6 +45,7 @@
       if (row.request_type === "purchase_request") return `<div class="button-row"><button data-start-workflow="${esc(row.id)}">Run workflow</button>${hasRole("decision_evaluator") ? `<button data-evaluate="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin") && row.status === "approved" ? `<button data-automation="${esc(row.id)}">Create mock PO</button>` : ""}</div>`;
       if (row.request_type === "customer_complaint") return `<div class="button-row">${hasRole("admin", "decision_evaluator") && row.status === "submitted" ? `<button data-complaint-process="${esc(row.id)}">Triage</button>` : ""}${hasRole("admin", "approver") && row.status === "in_review" ? `<button data-complaint-review="${esc(row.id)}">Review</button><button class="secondary" data-complaint-resolve="${esc(row.id)}">Resolve</button>` : ""}</div>`;
       if (row.request_type === "financial_transaction") return `<div class="button-row">${hasRole("admin", "decision_evaluator") && row.status === "submitted" ? `<button data-financial-process="${esc(row.id)}">Evaluate</button>` : ""}${hasRole("admin", "approver") && row.status === "in_review" && row.submitted_by !== profile?.id ? `<button data-financial-review="${esc(row.id)}">Review</button>` : ""}${hasRole("admin", "approver") && row.status === "approved" && row.submitted_by !== profile?.id ? `<button class="secondary" data-financial-execute="${esc(row.id)}">Execute mock transaction</button>` : ""}</div>`;
+      if (["employee_request", "vendor_invoice", "operational_issue"].includes(row.request_type)) return `<div class="button-row">${hasRole("admin", "decision_evaluator") && row.status === "submitted" ? `<button data-domain-process="${esc(row.id)}" data-type="${esc(row.request_type)}">Evaluate</button>` : ""}${hasRole("admin", "approver") && row.status === "in_review" && row.submitted_by !== profile?.id ? `<button data-domain-review="${esc(row.id)}" data-type="${esc(row.request_type)}">Review</button>` : ""}${row.request_type === "vendor_invoice" && row.status === "in_review" && row.submitted_by === profile?.id ? `<button class="secondary" data-invoice-information="${esc(row.id)}">Add requested PO reference</button>` : ""}${hasRole("admin", "approver") && row.status === "approved" && row.submitted_by !== profile?.id ? `<button class="secondary" data-domain-execute="${esc(row.id)}" data-type="${esc(row.request_type)}">Execute mock action</button>` : ""}</div>`;
       return `<span class="muted">Intake only</span>`;
     };
     $("requests").innerHTML = result.items.length ? `<table><thead><tr><th>Request</th><th>Category</th><th>Title</th><th>Amount</th><th>Status</th><th>Created</th><th>Workflow</th></tr></thead><tbody>${result.items.map(row => `<tr><td><button class="secondary" data-request="${esc(row.id)}">${esc(row.id.slice(0,8))}</button></td><td>${esc(row.request_type.replaceAll("_", " "))}</td><td>${esc(row.title)}</td><td>${row.amount == null ? "—" : `${esc(row.amount)} ${esc(row.currency || "")}`}</td><td><span class="status ${esc(row.status)}">${esc(row.status.replaceAll("_", " "))}${row.escalation_status === "escalated" ? " · escalated" : ""}</span></td><td>${esc(date(row.created_at))}</td><td>${requestActions(row)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No visible requests yet</strong>Submit a request to begin.</div>`;
@@ -85,6 +86,27 @@
         await load(); await loadRequestDetail(button.dataset.financialExecute);
         showNotice(`Mock transaction ${result.action_status}. No external payment was sent.`, "success");
       } catch (error) { showNotice(`Mock transaction failed: ${error.message}`); }
+    });
+    document.querySelectorAll("[data-domain-process]").forEach(button => button.onclick = async () => {
+      const type = button.dataset.type; const id = button.dataset.domainProcess;
+      try { const result = await api(`/api/v1/domain-workflows/${type}/${encodeURIComponent(id)}/process`, json({})); await load(); await loadRequestDetail(id); showNotice(`${type.replaceAll("_", " ")} evaluated: ${result.outcome}; status ${result.status}. ${result.explanation}`, result.status === "rejected" ? "warning" : "success"); }
+      catch (error) { showNotice(`Evaluation failed: ${error.message}`); }
+    });
+    document.querySelectorAll("[data-domain-review]").forEach(button => button.onclick = async () => {
+      const comment = prompt("Review comment (required):"); if (!comment?.trim()) return;
+      const outcome = prompt("Enter approve, reject, or request_information:", "approve"); if (!["approve", "reject", "request_information"].includes(outcome)) return;
+      try { await api(`/api/v1/domain-workflows/${button.dataset.type}/${encodeURIComponent(button.dataset.domainReview)}/review`, json({ outcome, comment })); await load(); await loadRequestDetail(button.dataset.domainReview); }
+      catch (error) { showNotice(`Review failed: ${error.message}`); }
+    });
+    document.querySelectorAll("[data-domain-execute]").forEach(button => button.onclick = async () => {
+      if (!confirm("This records a mock result only; it does not contact HR, accounting, or incident systems.")) return;
+      try { const result = await api(`/api/v1/domain-workflows/${button.dataset.type}/${encodeURIComponent(button.dataset.domainExecute)}/execute-mock`, { method: "POST" }); await load(); await loadRequestDetail(button.dataset.domainExecute); showNotice(`Mock action ${result.status}. No external system was contacted.`, "success"); }
+      catch (error) { showNotice(`Mock action failed: ${error.message}`); }
+    });
+    document.querySelectorAll("[data-invoice-information]").forEach(button => button.onclick = async () => {
+      const purchase_order = prompt("Enter the requested purchase-order reference:"); if (!purchase_order?.trim()) return;
+      try { await api(`/api/v1/domain-workflows/vendor_invoice/${encodeURIComponent(button.dataset.invoiceInformation)}/information`, json({ purchase_order })); await load(); await loadRequestDetail(button.dataset.invoiceInformation); showNotice("Information recorded. The invoice returned to submitted for reevaluation.", "success"); }
+      catch (error) { showNotice(`Could not update invoice: ${error.message}`); }
     });
     document.querySelectorAll("[data-complaint-review]").forEach(button => button.onclick = async () => {
       const comment = prompt("Review comment (required):"); if (!comment?.trim()) return;
@@ -199,8 +221,10 @@
         ? `<h3>Complaint processing and resolution history</h3>${(detail.events || []).length ? `<ol>${detail.events.map(event => { const evaluation = event.data?.policy_evaluation; return `<li><b>${esc(event.event_type.replaceAll("_", " "))}</b> · ${esc(date(event.created_at))}${event.data?.priority ? `<p>Priority: ${esc(event.data.priority)} · Classification: ${esc(event.data.classification)} · Knowledge: ${esc(event.data.knowledge_status)}${event.data.knowledge_error ? ` · ${esc(event.data.knowledge_error)}` : ""}</p>` : ""}${evaluation ? `<p>Policy ${esc(evaluation.policy_version)} · Outcome: ${esc(evaluation.outcome)} · Rule: ${esc(evaluation.matched_rule_id || "default")} · Reviewer role: ${esc((evaluation.required_reviewer_roles || []).join(", ") || "none")} · Resolution allowed: ${esc((evaluation.allowed_resolution_actions || []).join(", ") || "none")}</p><p>${esc(evaluation.explanation || "")}${evaluation.missing_evidence?.length ? ` Missing evidence: ${esc(evaluation.missing_evidence.join(", "))}.` : ""}</p>` : event.data?.explanation ? `<p>${esc(event.data.explanation)}</p>` : ""}${event.data?.comment ? `<p>${esc(event.data.comment)}</p>` : ""}${event.data?.action ? `<p>Action: ${esc(event.data.action)}${event.data?.escalation_status ? ` · ${esc(event.data.escalation_status)}` : ""}</p>` : ""}</li>`; }).join("")}</ol>` : `<p class="muted">No complaint processing events</p>`}` : "";
       const financialHistory = detail.request.request_type === "financial_transaction"
         ? `<h3>Financial transaction history</h3>${(detail.events || []).length ? `<ol>${detail.events.map(event => `<li><b>${esc(event.event_type.replaceAll("_", " "))}</b> · ${esc(date(event.created_at))}${event.data?.risk_level ? `<p>Risk: ${esc(event.data.risk_level)} · Policy: ${esc(event.data.policy_evaluation?.policy_version || event.data.policy_version || "—")}</p>` : ""}${event.data?.policy_evaluation?.explanation ? `<p>${esc(event.data.policy_evaluation.explanation)}</p>` : ""}${event.data?.comment ? `<p>${esc(event.data.comment)}</p>` : ""}${event.data?.action ? `<p>${esc(event.data.action)} · ${esc(event.data.status || "")}</p>` : ""}</li>`).join("")}</ol>` : `<p class="muted">No transaction events recorded</p>`}` : "";
+      const domainHistory = ["employee_request", "vendor_invoice", "operational_issue"].includes(detail.request.request_type)
+        ? `<h3>Workflow history</h3>${(detail.events || []).length ? `<ol>${detail.events.filter(event => event.event_type.startsWith(`${detail.request.request_type}_`)).map(event => `<li><b>${esc(event.event_type.replaceAll("_", " "))}</b> · ${esc(date(event.created_at))}<p>Status: ${esc(event.data?.status || event.new_state || "—")} · Policy: ${esc(event.data?.policy_version || "—")}${event.data?.classification ? ` · Classification: ${esc(event.data.classification)}` : ""}${event.data?.risk_level ? ` · Risk: ${esc(event.data.risk_level)}` : ""}${event.data?.severity ? ` · Severity: ${esc(event.data.severity)}` : ""}</p>${event.data?.explanation ? `<p>${esc(event.data.explanation)}</p>` : ""}${event.data?.comment ? `<p>${esc(event.data.comment)}</p>` : ""}${event.data?.outcome === "escalate" ? `<p class="badge warning">Escalated for priority human response</p>` : ""}</li>`).join("")}</ol>` : `<p class="muted">No workflow events recorded</p>`}` : "";
       const escalationText = detail.request.escalation_status === "escalated" ? " · Escalation: escalated" : "";
-      $("request-detail").innerHTML = `<h3>${esc(detail.request.title || detail.request.id)}</h3><p>${esc(detail.request.status)}${esc(escalationText)} · ${esc(detail.request.amount)} ${esc(detail.request.currency)} ${esc(detail.request.vendor)}</p>${complaintHistory}${financialHistory}${sections.map(view).join("")}`;
+      $("request-detail").innerHTML = `<h3>${esc(detail.request.title || detail.request.id)}</h3><p>${esc(detail.request.status)}${esc(escalationText)} · ${esc(detail.request.amount)} ${esc(detail.request.currency)} ${esc(detail.request.vendor)}</p>${complaintHistory}${financialHistory}${domainHistory}${sections.map(view).join("")}`;
       const canAudit = hasRole("admin", "auditor");
       $("audit-card").style.display = canAudit ? "block" : "none";
       if (canAudit) {
@@ -254,9 +278,11 @@
     const admin = hasRole("admin");
     for (const id of ["nav-users", "nav-policies", "nav-documents", "nav-integrations"]) $(id).hidden = !admin;
     if (!admin) { tenantUsers = []; return tenantUsers; }
-    const [organization, users, invitations, policies, complaintPolicies, financialPolicies, documents, integrations] = await Promise.all([
+    const [organization, users, invitations, policies, complaintPolicies, financialPolicies, employeePolicies, invoicePolicies, operationsPolicies, documents, integrations] = await Promise.all([
       api("/api/v1/admin/organization"), api("/api/v1/admin/users"), api("/api/v1/admin/users/invitations"),
-      api("/api/v1/policies/purchase"), api("/api/v1/policies/complaints"), api("/api/v1/policies/financial-transactions"), api("/api/v1/knowledge/documents"), api("/api/v1/integrations"),
+      api("/api/v1/policies/purchase"), api("/api/v1/policies/complaints"), api("/api/v1/policies/financial-transactions"),
+      api("/api/v1/policies/domain/employee_request"), api("/api/v1/policies/domain/vendor_invoice"), api("/api/v1/policies/domain/operational_issue"),
+      api("/api/v1/knowledge/documents"), api("/api/v1/integrations"),
     ]);
     tenantUsers = users;
     $("organization-name").value = organization.name;
@@ -267,6 +293,10 @@
     $("policies-list").innerHTML = policies.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)}</div><div class="list-row-meta"><span class="status ${p.active ? "active" : "draft"}">${p.active ? "Active" : "Draft / inactive"}</span> · Effective ${esc(p.effective_at || "not scheduled")}</div></div><div class="inline-actions">${p.active ? `<button class="secondary" data-policy-action="deactivate" data-policy="${esc(p.id)}">Deactivate</button>` : `<button data-policy-action="activate" data-policy="${esc(p.id)}">Activate</button>`}</div></div>`).join("") || `<div class="empty-state"><strong>No purchase policies</strong>Create a structured policy draft before evaluating requests.</div>`;
     $("complaint-policies-list").innerHTML = complaintPolicies.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)} · ${p.active ? "Active" : "Draft / inactive"}</div><div class="list-row-meta">${(p.rules.rules || []).length} executable rule(s) · Default: ${esc(p.rules.default_outcome)} · Review roles: ${esc((p.rules.default_required_reviewer_roles || []).join(", "))}</div></div><div class="inline-actions">${p.active ? `<button class="secondary" data-complaint-policy-action="deactivate" data-policy="${esc(p.id)}">Deactivate</button>` : `<button data-complaint-policy-action="activate" data-policy="${esc(p.id)}">Activate</button>`}</div></div>`).join("") || `<div class="empty-state"><strong>No complaint policies</strong>Save and activate a tenant policy to process complaints.</div>`;
     $("financial-policies-list").innerHTML = financialPolicies.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)} · ${p.active ? "Active" : "Draft / inactive"}</div><div class="list-row-meta">Maximum: ${esc(p.rules.maximum_amount ?? "none")} · Restricted currencies: ${esc((p.rules.restricted_currencies || []).join(", ") || "none")} · Review roles: ${esc((p.rules.required_reviewer_roles || []).join(", "))}</div></div>${p.active ? `<span class="badge success">Active</span>` : `<button data-financial-policy-activate="${esc(p.id)}">Activate</button>`}</div>`).join("") || `<div class="empty-state"><strong>No financial policies</strong>Save and activate a tenant policy before evaluating transactions.</div>`;
+    const renderDomainPolicies = (items, element, type) => { $(element).innerHTML = items.map(p => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(p.version)} · ${p.active ? "Active" : "Draft / inactive"}</div><div class="list-row-meta">${esc(JSON.stringify(p.rules))}</div></div>${p.active ? `<span class="badge success">Active</span>` : `<button data-domain-policy-activate="${esc(p.id)}" data-type="${type}">Activate</button>`}</div>`).join("") || `<div class="empty-state"><strong>No ${type.replaceAll("_", " ")} policies</strong>Save and activate a tenant policy first.</div>`; };
+    renderDomainPolicies(employeePolicies, "employee-policies-list", "employee_request");
+    renderDomainPolicies(invoicePolicies, "invoice-policies-list", "vendor_invoice");
+    renderDomainPolicies(operationsPolicies, "operations-policies-list", "operational_issue");
     $("documents-list").innerHTML = documents.map(d => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(d.title)}</div><div class="list-row-meta">Version ${esc(d.version)} · <span class="status ${esc(d.status)}">${esc(d.status)}</span></div></div><button class="danger" data-document-delete="${esc(d.id)}">Delete</button></div>`).join("") || `<div class="empty-state"><strong>No knowledge documents</strong>Upload a TXT or text PDF document to begin processing.</div>`;
     $("integrations-list").innerHTML = integrations.map(i => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(i.name)}</div><div class="list-row-meta"><span class="status ${esc(i.status)}">${esc(i.status)}</span> · PostgreSQL configuration</div></div><div class="inline-actions"><button class="secondary" data-integration-test="${esc(i.id)}">Test</button><button class="secondary" data-integration-preview="${esc(i.id)}">Preview</button></div></div>`).join("") || `<div class="empty-state"><strong>No integration configurations</strong>Credentials are resolved server-side by secret reference.</div>`;
     document.querySelectorAll("[data-save-roles]").forEach(button => button.onclick = async () => {
@@ -289,6 +319,10 @@
     document.querySelectorAll("[data-financial-policy-activate]").forEach(button => button.onclick = async () => {
       try { await api(`/api/v1/policies/financial-transactions/${encodeURIComponent(button.dataset.financialPolicyActivate)}/activate`, { method: "POST" }); await loadAdmin(); }
       catch (error) { $("error").textContent = error.message; }
+    });
+    document.querySelectorAll("[data-domain-policy-activate]").forEach(button => button.onclick = async () => {
+      try { await api(`/api/v1/policies/domain/${button.dataset.type}/${encodeURIComponent(button.dataset.domainPolicyActivate)}/activate`, { method: "POST" }); await loadAdmin(); }
+      catch (error) { showNotice(`Policy activation failed: ${error.message}`); }
     });
     document.querySelectorAll("[data-document-delete]").forEach(button => button.onclick = async () => {
       if (!confirm("Delete this document and its indexed chunks?")) return;
@@ -565,6 +599,20 @@
       await loadAdmin();
     } catch (error) { $("error").textContent = error instanceof SyntaxError ? "Financial policy must be valid JSON." : error.message; }
   });
+  for (const [type, formId, versionId, rulesId] of [
+    ["employee_request", "employee-policy-form", "employee-policy-version", "employee-policy-rules"],
+    ["vendor_invoice", "invoice-policy-form", "invoice-policy-version", "invoice-policy-rules"],
+    ["operational_issue", "operations-policy-form", "operations-policy-version", "operations-policy-rules"],
+  ]) {
+    $(formId).addEventListener("submit", async event => {
+      event.preventDefault();
+      try {
+        const rules = JSON.parse($(rulesId).value);
+        await api(`/api/v1/policies/domain/${type}`, json({ version: $(versionId).value, rules }));
+        await loadAdmin();
+      } catch (error) { showNotice(error instanceof SyntaxError ? "Policy rules must be valid JSON." : error.message); }
+    });
+  }
   $("document-form").addEventListener("submit", async event => {
     event.preventDefault(); const form = new FormData(); form.append("title", $("document-title").value); form.append("version", $("document-version").value); form.append("file", $("document-file").files[0]);
     try { await api("/api/v1/knowledge/documents", { method: "POST", body: form }); await loadAdmin(); }

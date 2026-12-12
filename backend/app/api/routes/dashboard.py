@@ -55,12 +55,17 @@ def dashboard_requests(
     rows = db.scalars(statement.order_by(
         BusinessRequest.created_at.desc(), BusinessRequest.id.desc()
     ).offset(offset).limit(limit)).all()
-    request_ids = [row.id for row in rows if row.request_type == "customer_complaint"]
-    escalated_ids = set(db.scalars(select(RequestEvent.request_id).where(
+    request_ids = [row.id for row in rows]
+    escalation_events = db.scalars(select(RequestEvent).where(
         RequestEvent.tenant_id == tenant_id,
         RequestEvent.request_id.in_(request_ids),
-        RequestEvent.event_type == "complaint_escalated",
-    )).all()) if request_ids else set()
+        RequestEvent.event_type.in_(["complaint_escalated", "operational_issue_processed"]),
+    )).all() if request_ids else []
+    escalated_ids = {
+        event.request_id for event in escalation_events
+        if event.event_type == "complaint_escalated"
+        or (event.event_data or {}).get("outcome") == "escalate"
+    }
     return {
         "items": [_request_summary(row, "escalated" if row.id in escalated_ids else None) for row in rows],
         "limit": limit,
@@ -124,7 +129,9 @@ def dashboard_request_detail(
         RequestEvent.request_id == request_id,
     ).order_by(RequestEvent.created_at.asc(), RequestEvent.id.asc())).all()
     escalation_status = "escalated" if any(
-        event.event_type == "complaint_escalated" for event in request_events
+        event.event_type == "complaint_escalated"
+        or (event.event_type == "operational_issue_processed" and (event.event_data or {}).get("outcome") == "escalate")
+        for event in request_events
     ) else None
     return {
         "request": _request_summary(request, escalation_status),
