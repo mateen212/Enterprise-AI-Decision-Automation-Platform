@@ -440,6 +440,24 @@ def test_complaint_policy_dashboard_uses_configure_route_method():
     assert 'api("/api/v1/policies/complaints", { ...json({ version: $("complaint-policy-version").value, rules }), method: "PUT" })' in response.text
 
 
+def test_dashboard_hands_off_all_manual_workflows_and_lists_assigned_approvals():
+    client = TestClient(app)
+    html = client.get("/dashboard/").text
+    script = client.get("/dashboard/app.js").text
+
+    assert "Customer complaint · manual policy workflow" in html
+    assert "Financial transaction · manual policy workflow" in html
+    assert "Employee request · manual policy workflow" in html
+    assert "Vendor invoice · manual policy workflow" in html
+    assert "Operational issue · manual policy workflow" in html
+    assert 'api("/api/v1/approvals").then(rows => rows.filter(row => ["pending", "assigned"].includes(row.status)))' in script
+    assert 'api("/api/v1/approvals?status_value=pending")' not in script
+    assert "manual_employee_review" in script
+    assert "manual_invoice_review" in script
+    assert "manual_incident_review" in script
+    assert "no automated workflow is configured" not in script
+
+
 def test_owner_cannot_review_or_resolve_and_cross_tenant_is_hidden(complaint_db, monkeypatch):
     db, tenant, other_tenant, owner, evaluator, _, _, outsider, request = complaint_db
     monkeypatch.setattr(complaint_service, "retrieve_chunks", lambda *args, **kwargs: [])

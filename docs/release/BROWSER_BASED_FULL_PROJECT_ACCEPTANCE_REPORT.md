@@ -381,3 +381,80 @@ This is a source/API test update, **not browser acceptance**. It supersedes the 
 Final focused domain workflow test file: **7 passed, 3 warnings in 13.99s**. An earlier combined regression selection (before the last validation assertions) reported **89 passed, 5 skipped, 3 warnings in 34.13s**. Final full suite command inside the disposable runner was `python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests`; result: **202 passed, 41 skipped, 3 warnings in 45.14s; exit code 0**. An earlier full run intermittently hit an existing complaint-review HTTP 409; the complaint case passed alone and in this final full run, and the assertion now includes the API error body. The 41 skipped full-suite cases depend on PostgreSQL; no PostgreSQL test is claimed. JavaScript syntax and diff whitespace checks passed (exit code 0).
 
 No browser interaction was performed for this update, so all dashboard behavior remains API/source verified and **browser acceptance is incomplete**. CSV import currently does not construct workflow-specific `category_details`; malformed imported rows fail safely during processing. The persistent development database was not queried or modified. No migrations, deployments, AWS calls, commits or pushes occurred. Existing browser evidence earlier in this report is historical and does not verify these new workflows.
+
+---
+
+## Six-workflow isolated acceptance continuation — 2026-12-12
+
+### Environment and preservation
+
+- Repository at continuation start: branch `main`, HEAD `a261eeb28cdfb28187328ec1902ff2f4d1621938`, clean working tree.
+- Reused the already-running disposable stack `final-acceptance-api-20261212` and `final-acceptance-db-20261212`; did not recreate, restart, or remove it. It uses a tmpfs PostgreSQL data directory, no persistent database volume, and serves only on local port 18081. The isolated database remained at Alembic revision `d2471c9e83aa` (head).
+- Synthetic Tenant A and Tenant B, users, role assignments, policies, and requests were created through the application onboarding/API and dashboard paths, not SQL. Accounts use local synthetic identities; no credential values are recorded here.
+- The persistent development API and database remained healthy. Their readiness endpoints returned `ready`; a read-only Alembic check showed the persistent database still at `d2471c9e83aa` (head). No migration, business-data query, or write was made against it.
+- No AWS account, external provider, or production system was accessed. No real ERP/payment/HR/accounting action occurred. No commit or push was made.
+
+### Workflow outcomes
+
+Each of the six request categories was submitted through the dashboard and appeared in its request list. Policy processing, review, and mock execution used the authenticated API for the non-purchase workflows; resulting lifecycle details were then checked in the dashboard. The in-app browser does not reliably expose the JavaScript prompt used by some review/resolution controls, so those particular clicks are not claimed as browser-verified.
+
+| Workflow | Observed result | Evidence and scope |
+|---|---|---|
+| Purchase request | **Partial, successful gated path.** One initial request remained `in_review` because its prediction evidence was missing/unverified; approval was correctly denied. A second request produced a synthetic-model prediction, a deterministic `held` decision, an independent approver approval, and a completed mock purchase-order action. | Browser UI submitted both requests, showed the prediction/decision/approval, accepted the authorized approver action, and showed `completed` automation with `live_external_action: false`. The first request confirms fail-closed evidence checks. |
+| Customer complaint | **Policy escalation.** Critical synthetic complaint matched policy `v2` rule `critical_safety_escalation`; it was reviewed by an independent approver and escalated. | Dashboard showed `in_review · escalated`, the matched rule and review history. The policy permitted escalation only, so no resolution automation was run. Knowledge status was explicitly unavailable; it was not represented as a successful retrieval. |
+| Financial transaction | **Completed mock disposition.** | Tenant policy evaluation, independent role review, and mock action were performed through the API; dashboard showed `completed` and lifecycle history. Idempotent replay was checked; no payment was sent. |
+| Employee request | **Completed mock disposition.** | Tenant policy evaluation, independent role review, and mock action were performed through the API; dashboard showed `completed` and lifecycle history. Idempotent replay was checked; no HR action was sent. |
+| Vendor invoice | **Completed mock disposition.** | Tenant policy evaluation, independent role review, and mock action were performed through the API; dashboard showed `completed` and lifecycle history. Idempotent replay was checked; no accounting action was sent. |
+| Operational issue | **Escalated, independently reviewed, then mock-completed.** | Dashboard showed `completed · escalated`; history recorded policy `v1`, escalation, review, and mock execution. The escalation marker remains historical. No incident system/on-call service was contacted. |
+
+### Authorization, tenant isolation, and audit
+
+- Direct Tenant B access to Tenant A request details/process operations returned HTTP 404. Tenant B policy lookup returned no Tenant A policy, and activation by Tenant B against Tenant A's policy ID returned HTTP 404.
+- Request-owner self-review attempts returned HTTP 403 for complaint and domain workflows; an evaluator without the policy-required approver role also received HTTP 403. Unauthorized policy modification returned HTTP 403.
+- The assigned approver was a different user from the purchase-request owner. Decision evaluation, approval resolution, and mock execution were distinct steps. The automation records explicitly report `live_external_action: false`.
+- The operational-issue audit timeline visibly included `security_operation_denied`, successful process/review events, and `operational_issue_mock_executed`. Denial audit records use the caller's tenant and an opaque resource identifier; cross-tenant requests did not disclose the other tenant's business data.
+- These checks validate application-layer isolation in the exercised paths. PostgreSQL Row-Level Security remains absent; this is not proof of database-enforced isolation or a substitute for broader adversarial PostgreSQL integration tests.
+
+### AI and ML evidence
+
+- A 40-row synthetic purchase-risk dataset produced candidate model `v1-e24daa58d354`; synthetic-only evaluation accuracy was 1.0. A separate `model_approver` reviewed it, then the tenant administrator activated it through the dashboard. The resulting prediction was `elevated` at approximately 0.675 confidence. A deterministic decision still required human approval; the model did not authorize the action. These synthetic metrics are not evidence of real-world model quality.
+- The configured local LLM status was checked in the dashboard: `ollama · qwen2.5:3b · Unavailable: local_provider_unreachable`. No LLM analysis was run or fabricated.
+- Complaint knowledge retrieval reported that the local embedding model was unavailable. No external model download or network fallback was attempted. Accordingly, this continuation does not claim successful RAG for the complaint.
+
+### Test correction and final automated results
+
+The first full run in the existing isolated API container reported **234 passed, 41 skipped, 1 failed, 3 warnings** (exit code 1). The only failure was `test_dashboard_static_assets_are_served_same_origin`, which pinned the old cache-buster `20261213-domain-workflows` while the dashboard correctly served `20261213-approval-queue-fix`. The assertion in `backend/app/tests/test_audit_monitoring_and_model_governance.py` was updated to match the current asset reference.
+
+The focused regression then passed:
+
+```text
+docker exec -e M3_TEST_DATABASE_URL= final-acceptance-api-20261212 python -m pytest -q -p no:cacheprovider backend/app/tests/test_audit_monitoring_and_model_governance.py::test_dashboard_static_assets_are_served_same_origin
+```
+
+Result: **1 passed, 3 warnings in 28.34s; exit code 0.**
+
+The final full suite was run in the isolated API container with the PostgreSQL test URL deliberately empty. Its SQLite/in-memory tests passed; PostgreSQL-specific test cases skipped rather than connecting to either database:
+
+```text
+docker exec -e M3_TEST_DATABASE_URL= final-acceptance-api-20261212 python -m pytest -q -p no:cacheprovider backend/app/tests
+```
+
+Result: **235 passed, 41 skipped, 3 warnings in 113.25s; exit code 0.** The warnings are dependency deprecations for `builtins.Backend`, `builtins.BuildLayout`, and `builtins.DigestAlgorithm`. This is not PostgreSQL suite verification. PostgreSQL evidence in this continuation is the live API acceptance against the already-migrated disposable PostgreSQL stack.
+
+### AWS preparation and remaining limits
+
+- AWS remains **not deployed**. No IaC exists in `infra/terraform`, and no AWS credentials or resources were inspected or used.
+- `backend/app/knowledge/storage.py` contains an optional Boto3 S3 adapter for object writes and cleanup, using the AWS SDK credential chain. It does not read/download objects; model artifacts still use local filesystem storage. The S3 adapter has unit tests with fake clients, but no AWS runtime was tested.
+- Preparation remains ECS/Fargate behind an HTTPS load balancer, private RDS PostgreSQL with a verified pgvector version, private S3, Secrets Manager references, least-privilege task roles, ECR, and CloudWatch. Before choosing an engine/region, verify the supported extension matrix and quotas in the selected region using [AWS RDS PostgreSQL extension documentation](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html). ECS task roles supply temporary credentials to SDKs without embedding access keys; see [ECS task IAM roles](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html). A current cost estimate, region, budget, IaC review, backup/restore drill, and explicit provisioning approval remain deployment gates.
+- Other release blockers include unavailable local LLM and complaint embeddings, incomplete browser interaction for some JavaScript-prompt actions, CSV imports that do not populate all workflow-specific `category_details`, absent PostgreSQL RLS, and no verified production integrations or cloud restore/rollback.
+
+### Files changed in this continuation
+
+- `backend/app/tests/test_customer_complaint_workflow.py` — regression coverage for the manual-workflow/approval-queue dashboard behavior.
+- `backend/app/tests/test_audit_monitoring_and_model_governance.py` — corrected the stale dashboard cache-buster expectation.
+- `frontend/app.js` — manual-workflow handoff copy and approval queue filtering.
+- `frontend/index.html` — corrected six-category workflow guidance and cache-buster.
+- `docs/release/BROWSER_BASED_FULL_PROJECT_ACCEPTANCE_REPORT.md` — this continuation record.
+- `docs/release/IMPLEMENTATION_GAP_ANALYSIS.md` and `docs/learning/PROJECT_LEARNING_GUIDE.md` — see final current-state updates.
+
+**Verdict: PARTIAL / controlled demonstration only.** All six workflow categories were submitted and shown in the dashboard. The purchase request completed a real UI approval and mock action; the other workflow policy/review/mock-action stages were verified through the isolated API and dashboard history. LLM and complaint RAG are blocked by unavailable local dependencies, and the PostgreSQL-specific pytest suite remains unrun. This is not production readiness.

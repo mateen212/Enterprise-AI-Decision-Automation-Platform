@@ -87,9 +87,9 @@
               <details><summary>Change password</summary><form id="change-password-form"><label for="current-password">Current password</label><input id="current-password" type="password" autocomplete="current-password" required><label for="new-password">New password (12+ characters)</label><input id="new-password" type="password" minlength="12" autocomplete="new-password" required><div class="form-actions"><button class="secondary">Update password</button></div></form><p id="password-change-status" class="muted" role="status" aria-live="polite"></p></details>
             </section>
             <section id="my-requests" class="card span-7" data-view-panel="requests" aria-labelledby="create-request-heading">
-              <div class="card-header"><div><h2 id="create-request-heading">New business request</h2><p>All six categories support tenant-scoped intake. Purchase requests also have the current governed workflow.</p></div><span class="badge">Request intake</span></div>
+              <div class="card-header"><div><h2 id="create-request-heading">New business request</h2><p>All six categories support tenant-scoped intake and governed processing. Purchase requests start their staged workflow automatically; the other categories use manual policy evaluation and review.</p></div><span class="badge">Request intake</span></div>
               <form id="request-form">
-                <label for="request-type">Request category</label><select id="request-type"><option value="purchase_request">Purchase request · workflow available</option><option value="customer_complaint">Customer complaint · intake only</option><option value="financial_transaction">Financial transaction · intake only</option><option value="employee_request">Employee request · intake only</option><option value="vendor_invoice">Vendor invoice · intake only</option><option value="operational_issue">Operational issue · intake only</option></select>
+                <label for="request-type">Request category</label><select id="request-type"><option value="purchase_request">Purchase request · staged workflow</option><option value="customer_complaint">Customer complaint · manual policy workflow</option><option value="financial_transaction">Financial transaction · manual policy workflow</option><option value="employee_request">Employee request · manual policy workflow</option><option value="vendor_invoice">Vendor invoice · manual policy workflow</option><option value="operational_issue">Operational issue · manual policy workflow</option></select>
                 <label for="request-title">Request title</label><input id="request-title" maxlength="200" placeholder="e.g. Laptop replacement" required>
                 <label for="request-description">Business purpose</label><textarea id="request-description" maxlength="5000" placeholder="Describe the business need and expected outcome" required></textarea>
                 <div id="purchase-fields"><div class="form-grid"><div><label for="request-amount">Amount</label><input id="request-amount" type="number" min="0.01" max="1000000000000" step="0.01" placeholder="0.00" required></div><div><label for="request-currency">Currency</label><input id="request-currency" value="USD" pattern="[A-Za-z]{3}" required></div></div>
@@ -257,6 +257,6 @@
     document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
     document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
   </script>
-  <script src="/dashboard/app.js?v=20261213-domain-workflows" defer></script>
+  <script src="/dashboard/app.js?v=20261213-approval-queue-fix" defer></script>
 </body>
 </html>

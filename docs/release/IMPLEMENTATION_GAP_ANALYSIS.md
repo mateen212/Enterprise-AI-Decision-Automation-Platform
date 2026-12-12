@@ -200,3 +200,27 @@ The browser UI used a separate isolated PostgreSQL-backed app and imported one s
 Six malformed-category CSV cases were added after the full suite and run separately: `6 passed, 3 warnings in 20.35s`, exit code 0. They exercise only in-memory transformation/validation and do not connect to a database. The 269-test PostgreSQL full-suite count above predates these six added parameterized cases.
 
 No persistent development database or volume, external service, AWS resource, remote repository, or Git history was used for these checks. The application continues to use application-level tenant enforcement without PostgreSQL RLS; business actions are mock-only. This update is not a production-readiness claim.
+
+## 13. Six-workflow synthetic acceptance continuation — 2026-12-12
+
+This update records the latest continuation and supersedes earlier statements that all six business workflows were still unimplemented or that no browser journey had occurred. It does not upgrade the project to production-ready status.
+
+- The existing isolated PostgreSQL acceptance environment was reused without recreation or restart. Synthetic tenants, role-based users, policies, and requests were created through application paths. All six request types were submitted in the dashboard and appeared in the request list.
+- The purchase request completed a UI-observed path from active synthetic model prediction through deterministic hold, independently assigned human approval, and mock purchase-order completion. The action reported `live_external_action: false`. A separate request without valid prediction evidence was denied approval and remained held.
+- Complaint policy evaluation and escalation, and financial, employee, invoice, and operational policy/review/mock-action lifecycles were exercised through authenticated API calls; their status and history were then confirmed in the dashboard. Duplicate mock execution was replayed for the four completed domain workflows and did not create a second action. The complaint policy only permitted escalation, so it was not artificially closed or automated.
+- Tenant B direct request access and policy activation attempts were concealed with HTTP 404. Owner self-review, unauthorized evaluator role, and unauthorized policy modification attempts returned HTTP 403. The operational issue audit timeline showed a `security_operation_denied` event and successful processing/review/mock-execution events. Isolation remains application-enforced; PostgreSQL RLS is absent.
+- Synthetic model candidate `v1-e24daa58d354` was independently reviewed and activated in the isolated tenant. The prediction and synthetic-only evaluation are demonstration evidence, not model quality evidence for real customer data.
+- Current isolated LLM status is `local_provider_unreachable`; complaint embedding weights were unavailable in that container. Neither LLM analysis nor complaint RAG success is claimed for this continuation.
+- Full suite after a stale frontend cache-buster assertion was corrected: `235 passed, 41 skipped, 3 warnings in 113.25s`, exit code 0, using the existing isolated API container and `M3_TEST_DATABASE_URL=`. The 41 PostgreSQL-specific tests were skipped. The API acceptance stack itself used PostgreSQL at revision `d2471c9e83aa`; that does not convert the skipped pytest suite into PostgreSQL integration-test evidence.
+- The persistent development API and DB remained healthy at revision `d2471c9e83aa`; only readiness and Alembic-current checks were read. No persistent migration or business-data write occurred. AWS remained untouched.
+
+### Remaining gaps
+
+1. Run the PostgreSQL-only pytest cases against a disposable database matching the tests' required `m3-postgres-test-*` hostname and `m3_test` database name; this is separate from the already-running browser acceptance database.
+2. Provide a cached, approved local embedding model and reachable local Ollama only when the owner is ready; then test complaint RAG and LLM schema/failure behavior without a silent external-network fallback.
+3. Complete the UI workflow for complaint/domain review controls that use browser JavaScript prompts; this session verified the API action and dashboard history but could not claim those prompt interactions as UI acceptance.
+4. Extend CSV acceptance to verify category-specific structured details for all categories and define whether import remains row-level partial acceptance or must be all-or-nothing.
+5. Add/test database-enforced tenant defense (RLS) only after transaction-scoped tenant context and pool-reuse tests exist.
+6. Implement IaC, secure cloud storage reads and model-artifact persistence, and perform backup/restore and migration/rollback rehearsals before any AWS deployment approval.
+
+See `docs/learning/PROJECT_LEARNING_GUIDE.md` for the actual architecture, system boundaries, local database usage, and AWS SDK/deployment learning path. No claim of production readiness is made.

@@ -348,7 +348,9 @@
     $("error").textContent = "";
     $("error").className = "notice error global-error";
     const tasks = await Promise.allSettled([
-      api("/api/v1/dashboard/summary"), loadRequests(), api("/api/v1/approvals?status_value=pending"), loadModels(), loadAdmin(),
+      api("/api/v1/dashboard/summary"), loadRequests(),
+      api("/api/v1/approvals").then(rows => rows.filter(row => ["pending", "assigned"].includes(row.status))),
+      loadModels(), loadAdmin(),
     ]);
     if (tasks[0].status === "fulfilled") $("summary").innerHTML = Object.entries(tasks[0].value).map(([key,value]) => `<div>${esc(key.replaceAll("_", " "))}<b>${esc(value)}</b></div>`).join("") || "No requests yet";
     else $("summary").textContent = tasks[0].reason.message;
@@ -529,8 +531,14 @@
         $("request-create-status").textContent = `Complaint ${created.id} submitted. Status: submitted. An administrator or decision evaluator must select Triage in Requests; processing is a separate step.`;
       } else if (created.workflow_support === "manual_financial_review") {
         $("request-create-status").textContent = `Financial transaction ${created.id} submitted. Status: submitted. An administrator or decision evaluator must evaluate it; any permitted mock action requires an independent human approval.`;
+      } else if (created.workflow_support === "manual_employee_review") {
+        $("request-create-status").textContent = `Employee request ${created.id} submitted. Status: submitted. A decision evaluator must evaluate tenant policy, then an independent approver reviews it; any execution is mock-only.`;
+      } else if (created.workflow_support === "manual_invoice_review") {
+        $("request-create-status").textContent = `Vendor invoice ${created.id} submitted. Status: submitted. A decision evaluator must evaluate tenant policy, then an independent approver reviews it; any disposition is mock-only.`;
+      } else if (created.workflow_support === "manual_incident_review") {
+        $("request-create-status").textContent = `Operational issue ${created.id} submitted. Status: submitted. A decision evaluator must evaluate tenant policy, then an independent approver reviews it; any resolution is mock-only.`;
       } else {
-        $("request-create-status").textContent = `Request ${created.id} created as ${requestType.replaceAll("_", " ")}. It is stored for intake; no automated workflow is configured for this category.`;
+        $("request-create-status").textContent = `Request ${created.id} created as ${requestType.replaceAll("_", " ")}. It is stored for intake; no workflow handoff is available for this category.`;
       }
       event.target.reset(); updateRequestForm(); await load();
     } catch (error) { $("request-create-status").textContent = error.message; }
