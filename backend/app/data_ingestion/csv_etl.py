@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import date, datetime
 
 from email_validator import EmailNotValidError, validate_email
+from backend.app.requests.validation import validate_request_payload
 
 
 REQUIRED_FIELDS = {
@@ -37,6 +38,37 @@ REQUEST_IDENTITY_FIELDS = {
     "vendor_invoice": ("vendor_id", "invoice_number"),
     "operational_issue": ("external_incident_id",),
 }
+
+CATEGORY_DETAIL_FIELDS = {
+    "customer_complaint": {
+        "customer_reference", "product_or_service", "severity",
+        "customer_impact", "evidence",
+    },
+    "financial_transaction": {"transaction_reference", "counterparty"},
+    "employee_request": {
+        "request_kind", "start_date", "end_date", "requested_resource",
+    },
+    "vendor_invoice": {
+        "vendor_id", "invoice_number", "invoice_date", "purchase_order",
+    },
+    "operational_issue": {"affected_service", "severity"},
+}
+
+DATE_FIELDS = {"date", "requested_at", "due_date", "start_date", "end_date", "invoice_date"}
+AMOUNT_FIELDS = {"amount", "total", "quantity", "invoice_amount"}
+EMAIL_FIELDS = {"email", "requester_email", "customer_email"}
+
+
+def _mapping_target(request_type, target):
+    target = target.strip()
+    if target.startswith("category_details."):
+        field = target.removeprefix("category_details.")
+        if field not in CATEGORY_DETAIL_FIELDS.get(request_type, set()):
+            raise ValueError(f"Unsupported category field mapping: {target}")
+        return "category_details", field
+    if target in CATEGORY_DETAIL_FIELDS.get(request_type, set()):
+        return "category_details", target
+    return "payload", target
 
 
 def canonical_request_type(value):
@@ -73,20 +105,34 @@ def validate_mapping(headers, mapping, request_type):
     category = canonical_request_type(request_type)
     identity_fields = set(REQUEST_IDENTITY_FIELDS[category])
     configured_identity_fields = {
-        target.strip()
+        field
         for target in mapping.values()
-        if target.strip() in identity_fields
+        for _destination, field in [_mapping_target(category, target)]
+        if field in identity_fields
     }
     if configured_identity_fields and configured_identity_fields != identity_fields:
         required = ", ".join(REQUEST_IDENTITY_FIELDS[category])
         raise ValueError(
             f"Identity mapping for {category} must map all required fields: {required}"
         )
+    normalized_targets = [_mapping_target(category, target) for target in mapping.values()]
+    if len(normalized_targets) != len(set(normalized_targets)):
+        raise ValueError("Each request field may be mapped from only one CSV column")
     return category, configured_identity_fields
 
 
 def count_rejected_rows(errors):
-    return len({error["row_number"] for error in errors})
+    return len({
+        error["row_number"] for error in errors
+        if error.get("error_code") != "DUPLICATE_RECORD"
+    })
+
+
+def count_duplicate_rows(errors):
+    return len({
+        error["row_number"] for error in errors
+        if error.get("error_code") == "DUPLICATE_RECORD"
+    })
 
 
 def detect_duplicate_headers(headers):
@@ -196,11 +242,13 @@ def transform_and_validate(headers, rows, mapping, request_type):
     request_type, identity_fields = validate_mapping(headers, mapping, request_type)
     valid = []
     errors = []
+    seen_identity_keys = set()
 
     for row in rows:
         row_number = row["row_number"]
         source = row["values"]
         payload = {}
+        category_details = {}
         row_errors = []
 
         for source_field, target_field in mapping.items():
@@ -210,16 +258,35 @@ def transform_and_validate(headers, rows, mapping, request_type):
 
             target = target_field.strip()
             try:
-                if target in {"date", "requested_at", "due_date"}:
-                    payload[target] = normalize_date(value)
-                elif target in {"amount", "total", "quantity", "invoice_amount"}:
-                    payload[target] = normalize_amount(value)
-                elif target == "currency":
-                    payload[target] = normalize_currency(value)
-                elif target in {"email", "requester_email", "customer_email"}:
-                    payload[target] = normalize_email(value)
+                destination, field = _mapping_target(request_type, target)
+                if field in DATE_FIELDS:
+                    normalized = normalize_date(value)
+                elif field in AMOUNT_FIELDS:
+                    normalized = float(normalize_amount(value))
+                elif field == "currency":
+                    normalized = normalize_currency(value)
+                elif field in EMAIL_FIELDS:
+                    normalized = normalize_email(value)
+                elif field == "customer_impact":
+                    try:
+                        normalized = float(Decimal(str(value).strip()))
+                    except (InvalidOperation, ValueError) as error:
+                        raise ValueError("customer_impact must be a number from 0 to 5") from error
+                elif field == "evidence":
+                    try:
+                        normalized = json.loads(str(value))
+                    except json.JSONDecodeError as error:
+                        raise ValueError("evidence must be a JSON array of labels") from error
                 else:
-                    payload[target] = str(value).strip()
+                    normalized = str(value).strip()
+                if destination == "category_details":
+                    category_details[field] = normalized
+                    # Keep stable legacy identity fields at the top level for
+                    # compatibility with migration backfills and API intake.
+                    if field in REQUEST_IDENTITY_FIELDS[request_type]:
+                        payload[field] = normalized
+                else:
+                    payload[field] = normalized
             except ValueError as error:
                 row_errors.append({
                     "row_number": row_number,
@@ -228,6 +295,9 @@ def transform_and_validate(headers, rows, mapping, request_type):
                     "explanation": str(error),
                     "source_value": str(value),
                 })
+
+        if category_details:
+            payload["category_details"] = category_details
 
         for required in REQUIRED_FIELDS:
             if not payload.get(required):
@@ -252,9 +322,23 @@ def transform_and_validate(headers, rows, mapping, request_type):
                         next(
                             source_field
                             for source_field, target_field in mapping.items()
-                            if target_field.strip() == identity_field
+                            if _mapping_target(request_type, target_field)[1] == identity_field
                         )
                     ),
+                })
+
+        if not row_errors:
+            try:
+                validate_request_payload(request_type, payload)
+            except ValueError as error:
+                row_errors.append({
+                    "row_number": row_number,
+                    "field_name": "category_details" if "category_details" in str(error) or any(
+                        field in str(error) for field in CATEGORY_DETAIL_FIELDS.get(request_type, set())
+                    ) else "payload",
+                    "error_code": "INVALID_REQUEST",
+                    "explanation": str(error),
+                    "source_value": None,
                 })
 
         if row_errors:
@@ -275,6 +359,16 @@ def transform_and_validate(headers, rows, mapping, request_type):
                 identity_key = hashlib.sha256(
                     canonical.encode("utf-8")
                 ).hexdigest()
+                if identity_key in seen_identity_keys:
+                    errors.append({
+                        "row_number": row_number,
+                        "field_name": "identity",
+                        "error_code": "DUPLICATE_RECORD",
+                        "explanation": "This business identity already appears earlier in the import",
+                        "source_value": None,
+                    })
+                    continue
+                seen_identity_keys.add(identity_key)
             valid.append({
                 "row_number": row_number,
                 "payload": payload,

@@ -1323,9 +1323,9 @@ def test_real_postgres_identical_events_without_identity_are_retained(postgres_u
     from backend.app.models import BusinessRequest
 
     content = (
-        b"title,description\n"
-        b"Same event,Same event description\n"
-        b"Same event,Same event description\n"
+        b"title,description,affected_service,severity\n"
+        b"Same event,Same event description,api,medium\n"
+        b"Same event,Same event description,api,medium\n"
     )
     with postgres_tenant(postgres_url, "No identity events") as (
         tenant_id,
@@ -1340,7 +1340,7 @@ def test_real_postgres_identical_events_without_identity_are_retained(postgres_u
                 user_id,
                 "identical.csv",
                 content,
-                {"title": "title", "description": "description"},
+                {"title": "title", "description": "description", "affected_service": "affected_service", "severity": "severity"},
                 "operational_issue",
                 100,
             )
@@ -1364,13 +1364,17 @@ def test_real_postgres_natural_identity_is_tenant_scoped(postgres_url):
     from backend.app.models import BusinessRequest
 
     content = (
-        b"external_id,title,description\n"
-        b"txn-100,Payment,Vendor payment\n"
+        b"external_id,title,description,transaction_reference,counterparty,amount,currency\n"
+        b"txn-100,Payment,Vendor payment,txn-ref-100,Vendor,100,USD\n"
     )
     mapping = {
         "external_id": "external_transaction_id",
         "title": "title",
         "description": "description",
+        "transaction_reference": "transaction_reference",
+        "counterparty": "counterparty",
+        "amount": "amount",
+        "currency": "currency",
     }
     with postgres_tenant(postgres_url, "Identity tenant A") as (
         tenant_a,
@@ -1424,8 +1428,8 @@ def test_real_postgres_natural_identity_is_tenant_scoped(postgres_url):
                 assert other_tenant.inserted_rows == 1
 
                 category_content = (
-                    b"external_id,title,description\n"
-                    b"txn-100,Complaint,Customer complaint\n"
+                    b"external_id,title,description,customer_reference,product_or_service\n"
+                    b"txn-100,Complaint,Customer complaint,customer-100,service\n"
                 )
                 other_category = run_csv_import(
                     db,
@@ -1437,6 +1441,8 @@ def test_real_postgres_natural_identity_is_tenant_scoped(postgres_url):
                         "external_id": "external_ticket_id",
                         "title": "title",
                         "description": "description",
+                        "customer_reference": "customer_reference",
+                        "product_or_service": "product_or_service",
                     },
                     "customer_complaint",
                     100,
@@ -1547,6 +1553,8 @@ def test_real_postgres_legacy_identity_backfill_is_scoped_and_idempotent(
                     "external_request_id",
                     "title",
                     "description",
+                    "amount",
+                    "currency",
                 ]
                 valid, errors = transform_and_validate(
                     headers_list,
@@ -1556,12 +1564,16 @@ def test_real_postgres_legacy_identity_backfill_is_scoped_and_idempotent(
                             "external_request_id": "legacy-1",
                             "title": "Laptop",
                             "description": "Work laptop",
+                            "amount": "250",
+                            "currency": "USD",
                         },
                     }],
                     {
                         "external_request_id": "external_request_id",
                         "title": "title",
                         "description": "description",
+                        "amount": "amount",
+                        "currency": "currency",
                     },
                     "purchase_request",
                 )
@@ -1666,9 +1678,9 @@ def test_real_postgres_partial_load_invalid_duplicate_and_retry(postgres_url):
     from backend.app.models import BusinessRequest
 
     content = (
-        b"external_id,title,description,amount,currency\n"
-        b"invoice-1,Valid Request,Valid description,100,USD\n"
-        b"invoice-2,,Missing title,200,USD\n"
+        b"external_id,title,description,amount,currency,transaction_reference,counterparty\n"
+        b"invoice-1,Valid Request,Valid description,100,USD,tx-1,Vendor\n"
+        b"invoice-2,,Missing title,200,USD,tx-2,Vendor\n"
     )
     mapping = {
         "external_id": "external_transaction_id",
@@ -1676,6 +1688,8 @@ def test_real_postgres_partial_load_invalid_duplicate_and_retry(postgres_url):
         "description": "description",
         "amount": "amount",
         "currency": "currency",
+        "transaction_reference": "transaction_reference",
+        "counterparty": "counterparty",
     }
     with postgres_tenant(postgres_url, "Partial load") as (
         tenant_id,
@@ -1753,8 +1767,8 @@ def test_real_postgres_non_identity_integrity_failure_is_not_skipped(postgres_ur
                 tenant_id,
                 user_id,
                 "foreign-key.csv",
-                b"title,description\nFORCE_FOREIGN_KEY_FAILURE,Valid description\n",
-                {"title": "title", "description": "description"},
+                b"title,description,amount,currency\nFORCE_FOREIGN_KEY_FAILURE,Valid description,100,USD\n",
+                {"title": "title", "description": "description", "amount": "amount", "currency": "currency"},
                 "purchase_request",
                 100,
             )
@@ -1817,8 +1831,8 @@ def test_real_postgres_trigger_failure_rolls_back_and_cleans_up(postgres_url):
                 tenant_id,
                 user_id,
                 "rollback.csv",
-                b"title,description\nROLLBACK_ME,Rollback description\n",
-                {"title": "title", "description": "description"},
+                b"title,description,amount,currency\nROLLBACK_ME,Rollback description,100,USD\n",
+                {"title": "title", "description": "description", "amount": "amount", "currency": "currency"},
                 "purchase_request",
                 100,
             )
@@ -1896,13 +1910,15 @@ def test_real_postgres_retry_requires_upload_and_is_concurrency_safe(
         )
 
         content = (
-            b"external_id,title,description\n"
-            b"retry-001,Retry request,Retry description\n"
+            b"external_id,title,description,amount,currency\n"
+            b"retry-001,Retry request,Retry description,100,USD\n"
         )
         mapping = json.dumps({
             "external_id": "external_request_id",
             "title": "title",
             "description": "description",
+            "amount": "amount",
+            "currency": "currency",
         })
         invalid_category = postgres_api.post(
             f"/api/v1/imports/{failed_job_id}/retry",
@@ -2023,3 +2039,144 @@ def test_real_postgres_cancelled_job_cannot_be_retried(
             f"/api/v1/imports/{job_id}",
             headers=auth,
         ).json()["status"] == "cancelled"
+
+
+CSV_CASES = [
+    ("purchase_request", "title,description,amount,currency,external_request_id\nLaptop,Work,20,usd,p1\n", {"title": "title", "description": "description", "amount": "amount", "currency": "currency", "external_request_id": "external_request_id"}, None),
+    ("customer_complaint", "title,description,customer_reference,product_or_service,external_ticket_id\nIssue,Text,c1,device,t1\n", {"title": "title", "description": "description", "customer_reference": "customer_reference", "product_or_service": "product_or_service", "external_ticket_id": "external_ticket_id"}, {"customer_reference", "product_or_service"}),
+    ("financial_transaction", "title,description,transaction_reference,counterparty,amount,currency,external_transaction_id\nRefund,Text,tr1,Vendor,5,usd,f1\n", {"title": "title", "description": "description", "transaction_reference": "transaction_reference", "counterparty": "counterparty", "amount": "amount", "currency": "currency", "external_transaction_id": "external_transaction_id"}, {"transaction_reference", "counterparty"}),
+    ("employee_request", "title,description,request_kind,start_date,end_date,external_request_id\nLeave,Text,leave,2026-12-15,2026-12-16,e1\n", {"title": "title", "description": "description", "request_kind": "request_kind", "start_date": "start_date", "end_date": "end_date", "external_request_id": "external_request_id"}, {"request_kind", "start_date", "end_date"}),
+    ("vendor_invoice", "title,description,vendor_id,invoice_number,invoice_date,amount,currency\nInvoice,Text,v1,i1,2026-12-01,5,usd\n", {"title": "title", "description": "description", "vendor_id": "vendor_id", "invoice_number": "invoice_number", "invoice_date": "invoice_date", "amount": "amount", "currency": "currency"}, {"vendor_id", "invoice_number", "invoice_date"}),
+    ("operational_issue", "title,description,affected_service,severity,external_incident_id\nIncident,Text,api,high,o1\n", {"title": "title", "description": "description", "affected_service": "affected_service", "severity": "severity", "external_incident_id": "external_incident_id"}, {"affected_service", "severity"}),
+]
+
+
+@pytest.mark.parametrize("request_type,csv_text,mapping,detail_fields", CSV_CASES)
+def test_csv_structured_mapping_validates_all_six_workflows(request_type, csv_text, mapping, detail_fields):
+    headers_found, rows = extract_csv(csv_text.encode(), 10)
+    valid, errors = transform_and_validate(headers_found, rows, mapping, request_type)
+    assert not errors
+    assert len(valid) == 1
+    payload = valid[0]["payload"]
+    assert payload["title"]
+    if detail_fields:
+        assert set(payload["category_details"]) == detail_fields
+    else:
+        assert "category_details" not in payload
+    assert valid[0]["identity_key"]
+
+
+@pytest.mark.parametrize("request_type,csv_text,mapping,_detail_fields", CSV_CASES)
+def test_csv_invalid_category_rows_are_rejected_for_all_workflows(
+    request_type, csv_text, mapping, _detail_fields,
+):
+    invalid_values = {
+        "purchase_request": (",20,usd,", ",0,usd,"),
+        "customer_complaint": (",c1,device,", ",c1,,"),
+        "financial_transaction": (",5,usd,", ",-5,usd,"),
+        "employee_request": (",leave,", ",unsupported,"),
+        "vendor_invoice": ("2026-12-01", "2026-99-99"),
+        "operational_issue": (",high,", ",urgent,"),
+    }
+    old, new = invalid_values[request_type]
+    invalid_csv = csv_text.replace(old, new, 1).encode()
+    headers_found, rows = extract_csv(invalid_csv, 10)
+    valid, errors = transform_and_validate(headers_found, rows, mapping, request_type)
+    assert valid == []
+    assert errors
+    assert errors[0]["row_number"] == 2
+
+
+@pytest.mark.parametrize("request_type,csv_text,mapping,_detail_fields", CSV_CASES)
+def test_csv_duplicate_identities_are_separate_from_rejected_rows(request_type, csv_text, mapping, _detail_fields):
+    from backend.app.data_ingestion.csv_etl import count_duplicate_rows, count_rejected_rows
+
+    header, row = csv_text.strip().split("\n")
+    headers_found, rows = extract_csv(f"{header}\n{row}\n{row}\n".encode(), 10)
+    valid, errors = transform_and_validate(headers_found, rows, mapping, request_type)
+    assert len(valid) == 1
+    assert count_duplicate_rows(errors) == 1
+    assert count_rejected_rows(errors) == 0
+    assert errors[0]["error_code"] == "DUPLICATE_RECORD"
+
+
+@pytest.mark.parametrize("request_type,csv_text,mapping,_detail_fields", CSV_CASES)
+def test_csv_import_tenant_scope_is_independent_for_all_workflows(request_type, csv_text, mapping, _detail_fields):
+    from backend.app.data_ingestion.service import run_csv_import
+    from backend.app.models import BusinessRequest, Tenant, User
+
+    engine = create_engine("sqlite+pysqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    tenant_ids = [uuid4(), uuid4()]
+    user_ids = [uuid4(), uuid4()]
+    with SessionLocal() as db:
+        for index in range(2):
+            db.add(Tenant(id=tenant_ids[index], name=f"CSV Tenant {index}", slug=f"csv-tenant-{index}-{tenant_ids[index].hex[:8]}", status="active"))
+            db.add(User(id=user_ids[index], tenant_id=tenant_ids[index], email=f"csv-{index}-{user_ids[index].hex[:8]}@example.test", password_hash="test-only", status="active"))
+        db.commit()
+        for index in range(2):
+            job = run_csv_import(db, tenant_ids[index], user_ids[index], "synthetic.csv", csv_text.encode(), mapping, request_type, 10)
+            assert job.status == "completed"
+            assert job.inserted_rows == 1
+        requests = db.scalars(select(BusinessRequest).where(BusinessRequest.request_type == request_type)).all()
+        assert {item.tenant_id for item in requests} == set(tenant_ids)
+        for tenant_id in tenant_ids:
+            assert len([item for item in requests if item.tenant_id == tenant_id]) == 1
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
+
+def test_csv_dotted_category_mapping_validates_and_deduplicates_invoice_identity():
+    content = (
+        b"title,description,vendor,invoice,invoice_date,amount,currency\n"
+        b"Invoice,Vendor bill,v-1,i-1,2026-12-01,100,usd\n"
+        b"Invoice copy,Vendor bill,v-1,i-1,2026-12-01,100,usd\n"
+    )
+    mapping = {
+        "title": "title", "description": "description",
+        "vendor": "category_details.vendor_id",
+        "invoice": "category_details.invoice_number",
+        "invoice_date": "category_details.invoice_date",
+        "amount": "amount", "currency": "currency",
+    }
+    headers_found, rows = extract_csv(content, 10)
+    valid, errors = transform_and_validate(headers_found, rows, mapping, "vendor_invoice")
+    assert len(valid) == 1
+    assert valid[0]["payload"]["category_details"]["vendor_id"] == "v-1"
+    assert valid[0]["identity_key"]
+    assert errors[0]["error_code"] == "DUPLICATE_RECORD"
+
+
+def test_csv_mapping_rejects_unknown_category_detail_target():
+    headers_found, rows = extract_csv(b"title,description,unknown\nA,B,x\n", 10)
+    with pytest.raises(ValueError, match="Unsupported category field mapping"):
+        transform_and_validate(headers_found, rows, {
+            "title": "title", "description": "description",
+            "unknown": "category_details.approval_authority",
+        }, "customer_complaint")
+
+
+@pytest.mark.parametrize("request_type,csv_text,mapping,_detail_fields", CSV_CASES)
+def test_csv_import_history_is_tenant_isolated_for_each_workflow(
+    etl_db, request_type, csv_text, mapping, _detail_fields,
+):
+    client, _ = etl_db
+    tenant_a = register(client, f"CSV isolation A {uuid4().hex}", f"csv-a-{uuid4().hex}@etl.example")
+    tenant_b = register(client, f"CSV isolation B {uuid4().hex}", f"csv-b-{uuid4().hex}@etl.example")
+    assert tenant_a.status_code == tenant_b.status_code == 201
+    created = client.post(
+        "/api/v1/imports",
+        headers=headers(tenant_a),
+        files={"file": ("synthetic.csv", io.BytesIO(csv_text.encode()), "text/csv")},
+        data={"request_type": request_type, "mapping": json.dumps(mapping)},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["inserted_rows"] == 1
+    import_id = created.json()["id"]
+    assert client.get(
+        f"/api/v1/imports/{import_id}", headers=headers(tenant_b),
+    ).status_code == 404
+    assert client.get(
+        f"/api/v1/imports/{import_id}/errors", headers=headers(tenant_b),
+    ).status_code == 404

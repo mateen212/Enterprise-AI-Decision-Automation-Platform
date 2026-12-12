@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 
 from backend.app.data_ingestion.csv_etl import (
+    count_duplicate_rows,
     count_rejected_rows,
     extract_csv,
     transform_and_validate,
@@ -76,6 +77,7 @@ def job_report(job):
         "valid_rows": job.valid_rows,
         "inserted_rows": job.inserted_rows,
         "skipped_rows": job.skipped_rows,
+        "duplicate_rows": job.skipped_rows,
         "rejected_rows": job.rejected_rows,
         "started_at": job.started_at,
         "completed_at": job.completed_at,
@@ -94,7 +96,8 @@ def preview_csv(content, max_rows, mapping, request_type):
     return {
         "headers": headers,
         "total_rows": len(rows),
-        "valid_rows": len(valid),
+        "valid_rows": len(valid) + count_duplicate_rows(errors),
+        "duplicate_rows": count_duplicate_rows(errors),
         "rejected_rows": count_rejected_rows(errors),
         "preview": [item["payload"] for item in valid[:20]],
         "errors": errors[:100],
@@ -146,11 +149,11 @@ def run_csv_import(
         transition_import(job, "loading")
 
         job.total_rows = len(rows)
-        job.valid_rows = len(valid)
+        job.valid_rows = len(valid) + count_duplicate_rows(errors)
         job.rejected_rows = count_rejected_rows(errors)
 
         inserted = 0
-        skipped = 0
+        skipped = count_duplicate_rows(errors)
         for item in valid:
             payload = dict(item["payload"])
             payload["_source"] = {
@@ -280,9 +283,9 @@ def run_database_import(
         transition_import(job, "loading")
 
         job.total_rows = len(rows)
-        job.valid_rows = len(valid)
+        job.valid_rows = len(valid) + count_duplicate_rows(errors)
         inserted = 0
-        skipped = 0
+        skipped = count_duplicate_rows(errors)
 
         for item in valid:
             payload = dict(item["payload"])

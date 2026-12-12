@@ -167,7 +167,7 @@
 
   async function loadImportHistory() {
     const jobs = await api("/api/v1/imports");
-    $("imports-list").innerHTML = jobs.length ? `<table><thead><tr><th>Import</th><th>Source</th><th>Status</th><th>Rows</th><th>Created</th><th>Report</th></tr></thead><tbody>${jobs.map(job => `<tr><td>${esc(String(job.id).slice(0,8))}</td><td>${esc(job.source_name || job.source_type)}</td><td><span class="status ${esc(job.status)}">${esc(job.status.replaceAll("_", " "))}</span></td><td>${esc(job.inserted_rows)} inserted · ${esc(job.skipped_rows)} skipped · ${esc(job.rejected_rows)} rejected</td><td>${esc(date(job.started_at))}</td><td><button class="secondary" data-import-errors="${esc(job.id)}">View errors</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No imports yet</strong>Preview a CSV before importing it.</div>`;
+    $("imports-list").innerHTML = jobs.length ? `<table><thead><tr><th>Import</th><th>Source</th><th>Status</th><th>Rows</th><th>Created</th><th>Report</th></tr></thead><tbody>${jobs.map(job => `<tr><td>${esc(String(job.id).slice(0,8))}</td><td>${esc(job.source_name || job.source_type)}</td><td><span class="status ${esc(job.status)}">${esc(job.status.replaceAll("_", " "))}</span></td><td>${esc(job.inserted_rows)} imported · ${esc(job.duplicate_rows ?? job.skipped_rows)} duplicates · ${esc(job.rejected_rows)} rejected</td><td>${esc(date(job.started_at))}</td><td><button class="secondary" data-import-errors="${esc(job.id)}">View errors</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><strong>No imports yet</strong>Preview a CSV before importing it.</div>`;
     document.querySelectorAll("[data-import-errors]").forEach(button => button.addEventListener("click", async () => {
       try {
         const [job, report] = await Promise.all([
@@ -653,7 +653,7 @@
     try {
       const result = await api("/api/v1/imports/preview", { method: "POST", body: form });
       csvPreviewKey = csvCurrentKey();
-      output.innerHTML = `<div class="evidence-card"><b>Preview · ${esc(result.total_rows)} rows · ${esc(result.valid_rows)} valid · ${esc(result.rejected_rows)} rejected</b><div class="list-row-meta">Headers: ${esc(result.headers.join(", "))}</div><p>${esc(JSON.stringify(result.preview, null, 2))}</p>${result.errors.length ? `<p>${esc(result.errors.map(error => `Row ${error.row_number} · ${error.field_name}: ${error.explanation}`).join("\n"))}</p>` : ""}</div>`;
+      output.innerHTML = `<div class="evidence-card"><b>Preview · ${esc(result.total_rows)} rows · ${esc(result.valid_rows)} valid · ${esc(result.duplicate_rows ?? 0)} duplicates · ${esc(result.rejected_rows)} rejected</b><div class="list-row-meta">Headers: ${esc(result.headers.join(", "))}</div><p>${esc(JSON.stringify(result.preview, null, 2))}</p>${result.errors.length ? `<p>${esc(result.errors.map(error => `Row ${error.row_number} · ${error.field_name}: ${error.explanation}`).join("\n"))}</p>` : ""}</div>`;
       $("csv-import").disabled = result.valid_rows < 1;
     } catch (error) { output.textContent = `Preview failed: ${error.message}`; }
   });
@@ -665,7 +665,7 @@
     try {
       const result = await api("/api/v1/imports", { method: "POST", body: form });
       csvPreviewKey = null; $("csv-import").disabled = true;
-      $("csv-preview-result").textContent = `Import ${result.status}: ${result.inserted_rows} inserted, ${result.skipped_rows} skipped, ${result.rejected_rows} rejected.`;
+      $("csv-preview-result").textContent = `Import ${result.status}: ${result.inserted_rows} imported, ${result.duplicate_rows ?? result.skipped_rows} duplicates, ${result.rejected_rows} rejected.`;
       await Promise.all([loadImportHistory(), loadRequests()]);
     } catch (error) { $("csv-preview-result").textContent = `Import failed: ${error.message}`; }
   });

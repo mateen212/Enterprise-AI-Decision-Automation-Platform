@@ -337,6 +337,7 @@ def test_postgres_model_prediction_and_analysis_are_tenant_scoped(
                         "title": "Laptop",
                         "description": "Replacement laptop",
                         "amount": 1600,
+                        "currency": "USD",
                         "category": "computer",
                     },
                 },

@@ -113,6 +113,70 @@ No screenshot was saved for this continuation. The CSV preview and subsequent co
 
 The full-suite rerun first produced 200 passes and one failure because the temporary test server used passwordless `trust` auth while one PostgreSQL integration test expects a non-empty test-only connection password. The suite was rerun on the same tmpfs database with an ephemeral password, yielding 201 passed and 4 warnings. After that full run, the flush and chunk insertion were moved inside the existing rollback/file-cleanup exception handler; the focused PostgreSQL regression test was rerun against this exact final code and passed. The full suite was not rerun after that error-path-only relocation. No persistent database was used. No application startup, production image build, AWS, or GitHub CI claim is made here.
 
+---
+
+## Six-category CSV mapping and acceptance addendum — 2026-12-12
+
+### Scope and isolated environment
+
+This addendum continues the synthetic CSV acceptance. The working tree was on `main` at `55e426433e8ec1417ceaf25ad4497e4bfb96bcbf` before these local changes. The long-running persistent development database was not used for imports or tests. PostgreSQL verification used newly created disposable containers with tmpfs database storage and no published DB port; migrations upgraded the disposable DB from base to `d2471c9e83aa`. Browser traffic was to a local API container connected only to its temporary PostgreSQL database. No AWS or external business provider was contacted.
+
+For the later final-implementation continuation, a second fresh tmpfs PostgreSQL/app environment was created and migrated from base through `d2471c9e83aa`. The app's internal `/health/ready` endpoint returned HTTP 200. Chromium initially could not reach the host port while the containers were on an internal-only Docker network; after connecting the same isolated stack to a bridge network, Chromium reached the real dashboard login page. No synthetic accounts were onboarded in that fresh database, so protected workflow actions were not attempted. The stack, networks and temporary test password file were removed afterward. The earlier six-category browser import results above remain valid; they do not imply downstream lifecycle acceptance.
+
+### Browser results
+
+The actual Chromium dashboard showed the category mapping guidance and was used to preview and submit the synthetic CSV for each request type. All six UI imports completed successfully:
+
+| Request category | Import result | Dashboard result |
+|---|---|---|
+| Purchase request | 1 imported, 0 duplicates, 0 rejected | Visible as submitted |
+| Customer complaint | 1 imported, 0 duplicates, 0 rejected | Visible as submitted |
+| Financial transaction | 1 imported, 0 duplicates, 0 rejected | Visible as submitted |
+| Employee request | 1 imported, 0 duplicates, 0 rejected | Visible as submitted |
+| Vendor invoice | 1 imported, 0 duplicates, 0 rejected | Visible as submitted |
+| Operational issue | 1 imported, 0 duplicates, 0 rejected | Visible as submitted |
+
+Import history showed six completed jobs. Preview payloads showed category fields under `category_details` and configured identity fields on the request payload. The browser workflow ended at import and dashboard visibility. It did not exercise complaint/purchase/financial/employee/invoice/operational processing, decisions, human review, authorization denials, mock actions, or cross-tenant browser access. CSV import intentionally does not auto-start those staged workflows. The browser session had returned to the sign-in screen by final inspection; prior import outcomes are recorded from the live UI observations, not inferred from preview alone.
+
+### Import behavior and remaining scope
+
+The shared validator is in `backend/app/requests/validation.py` and is called by the request API and CSV ETL. The importer builds category-specific details for six supported request types, validates category fields and mapped values, detects duplicate stable identities, and reports duplicate rows separately from invalid rows. Imports are tenant-associated with the authenticated importer and create `submitted` requests. Processing is a separate application action. There is no automatic policy evaluation or external action caused by a CSV import.
+
+### Automated verification
+
+On a clean, newly created tmpfs PostgreSQL database:
+
+```text
+python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests
+269 passed, 4 warnings in 144.74s; exit code 0
+```
+
+This run applied the Alembic chain from base to `d2471c9e83aa`. It ran all collected suite tests against disposable PostgreSQL; it is not the same as browser coverage and does not establish production readiness.
+
+The six-case API import-history tenant-isolation regression was run separately in the isolated app container:
+
+```text
+python -m pytest -q -p no:cacheprovider backend/app/tests/test_data_ingestion_and_integrations.py::test_csv_import_history_is_tenant_isolated_for_each_workflow
+6 passed, 3 warnings in 42.88s; exit code 0
+```
+
+The test verifies a tenant cannot retrieve another tenant's import job or its error report for any of the six categories. It uses the `etl_db` isolated test fixture; it does not alter persistent data.
+
+Six invalid category-data cases were added after the full PostgreSQL suite and run separately in `enterprise-ai-api`:
+
+```text
+docker exec enterprise-ai-api python -m pytest -q -p no:cacheprovider backend/app/tests/test_data_ingestion_and_integrations.py::test_csv_invalid_category_rows_are_rejected_for_all_workflows
+6 passed, 3 warnings in 20.35s; exit code 0
+```
+
+These parameterized tests exercise only pure CSV transformation and validation; no database fixture or persistent data was used. The displayed 269-test PostgreSQL suite result predates these six additional test cases.
+
+### Environment cleanup and Git
+
+The four acceptance-specific containers were stopped after verification; Docker had already removed them because they were started with automatic removal. Both acceptance-specific networks were then removed, and the synthetic `/tmp/csv-workflow-acceptance-20261212.csv` file was unlinked. A final container inventory confirmed the persistent `enterprise-ai-db` and `enterprise-ai-api` remain running and healthy; no acceptance container or network remains. The persistent database volume was left untouched. The browser app container bind-mounted the source tree and used only the disposable database; the persistent API container was not used for acceptance writes.
+
+No files were staged, no commit or push was made, and Git history was not changed. Final status is branch `main`, HEAD `55e426433e8ec1417ceaf25ad4497e4bfb96bcbf`; ten tracked files are modified and `backend/app/requests/validation.py` is untracked. These are local changes only.
+
 ## Remaining blockers and next steps
 
 1. LLM analysis remains blocked by unreachable local Ollama (`local_provider_unreachable`); restore the provider before attempting structured analysis. RAG was verified for one synthetic document only; test broader evidence and tenant boundaries.

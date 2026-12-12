@@ -177,3 +177,26 @@ python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/test
 Result: `202 passed, 41 skipped, 3 warnings in 45.14s`, exit code 0. The runner used `docker run --rm --network none`, read-only backend/frontend/config mounts, a temporary SQLite database/artifact directories, `M3_TEST_DATABASE_URL` unset, and offline model environment flags. PostgreSQL cases were skipped; this is not PostgreSQL verification. One preceding full run had an intermittent existing complaint-review HTTP 409; its test now includes the API response body on failure, the complaint case passed alone, and the final full run passed. JavaScript syntax checks for `frontend/app.js` and `frontend/platform.js`, and `git diff --check`, completed successfully (all exit code 0).
 
 **Remaining limits:** no disposable PostgreSQL test database was available, so foreign keys/unique constraints/transaction races have not been verified with PostgreSQL. No browser acceptance was performed. CSV/import-generated requests do not currently include workflow-specific `category_details`; processing fails safely for those rows until import mapping is extended. HR leave balances, actual PO matching/OCR/ledger writes, incident assignment/SLA/on-call integration, real provider actions, model/LLM processing for these categories, and six-workflow production acceptance remain absent. The application still has application-layer tenant isolation rather than PostgreSQL RLS.
+
+## 12. CSV structured workflow mapping and acceptance update
+
+**Date:** 2026-12-12. This update supersedes the earlier CSV mapping limitation only.
+
+- Added `backend/app/requests/validation.py` as reusable category-payload validation; request intake and CSV imports now share the same category schema validation.
+- `backend/app/data_ingestion/csv_etl.py` maps supported category columns into `category_details` for all six request types. It normalizes and validates supported values, accepts explicit dotted targets such as `category_details.vendor_id`, rejects unsupported or conflicting mappings, and preserves configured stable identity values for the existing database duplicate constraints.
+- Duplicate identity rows are counted separately from malformed/rejected rows. In-file repeated identities and database identity conflicts are skipped. Identities remain scoped by the existing tenant-aware request persistence model.
+- Import creates validated requests in `submitted` state. It does not start processing, policy evaluation, review, or execution. `backend/app/data_ingestion/README.md` now documents mappings, required category fields, duplicate handling, errors, and this staged boundary. The dashboard guidance and import summary show imported, duplicate, and rejected counts.
+- The existing import contract is row-level partial acceptance: valid rows may be committed while other rows are rejected, and duplicates are skipped. This preserves the repository's existing partial-load behavior and avoids invalid row contents contaminating created requests. If “prevent partial imports” means all-or-nothing rollback for the entire file, that behavior is not implemented and needs a separate explicit product decision because it would change the existing import contract.
+
+**Verification:** the full suite ran on a newly created, tmpfs-backed PostgreSQL 17 pgvector database after upgrading from base through revision `d2471c9e83aa`:
+
+```text
+python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests
+269 passed, 4 warnings in 144.74s; exit code 0
+```
+
+The browser UI used a separate isolated PostgreSQL-backed app and imported one synthetic valid row for each of the six categories. Each job completed with 1 imported, 0 duplicate, 0 rejected; all six jobs appeared in import history, and all six requests appeared in the dashboard as `submitted`. This does not verify downstream six-workflow decision/approval/execution paths, role restrictions, or cross-tenant browser access. No business action was triggered by CSV import.
+
+Six malformed-category CSV cases were added after the full suite and run separately: `6 passed, 3 warnings in 20.35s`, exit code 0. They exercise only in-memory transformation/validation and do not connect to a database. The 269-test PostgreSQL full-suite count above predates these six added parameterized cases.
+
+No persistent development database or volume, external service, AWS resource, remote repository, or Git history was used for these checks. The application continues to use application-level tenant enforcement without PostgreSQL RLS; business actions are mock-only. This update is not a production-readiness claim.
