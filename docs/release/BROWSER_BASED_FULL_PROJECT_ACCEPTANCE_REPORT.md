@@ -502,3 +502,31 @@ Result: **1 passed, 3 warnings in 15.52s; exit code 0.** It used already-cached 
 
 - The persistent development database and its volume were not queried or modified by this continuation. The persistent containers and prior acceptance stack were left running. The separately created disposable PostgreSQL test container/network were removed after the test run; no existing volumes were removed.
 - PostgreSQL RLS, full post-change browser acceptance, live LLM/S3/AWS behavior, backup/restore and deployment rollback, provider-backed Terraform review, and production security/operations remain unverified. This report does not claim production readiness.
+
+## 15. Release verification continuation — 2026-12-13
+
+### Updated browser controls
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Authenticated updated dialogs | **NOT TESTED** | The live Chromium tab at `http://127.0.0.1:18081/dashboard/` showed the sign-in form. The user was unable to sign in during this continuation. No credentials or browser storage were inspected. |
+| Review, approve, reject, escalate, request/submit information, mock execution | **NOT TESTED in browser** | No authenticated actions were available to exercise. Prior synthetic browser journeys elsewhere in this report do not verify these updated dialogs. |
+| Dashboard status/history versus backend | **NOT TESTED in browser** | No authenticated request detail or history view was reached in this continuation. |
+
+No browser/API writes, new records, database queries, migrations, or changes to the persistent or isolated acceptance databases were made during this check. Browser acceptance remains blocked on a signed-in session.
+
+### Existing automated evidence
+
+The previously recorded PostgreSQL-configured full-suite result remains **289 passed, 0 skipped, 4 warnings; exit code 0**, using `python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests` in the isolated runner with `M3_TEST_DATABASE_URL` targeting its disposable PostgreSQL database. This verification did not rerun that suite. A focused Terraform-policy regression test was added in this continuation, but could not be run with pytest: the system `python3` and project `.venv/bin/python` both lack pytest. No dependencies were installed. A standard-library JSON render/assertion check for the policy template was run separately; its result is recorded in the final implementation report.
+
+### Infrastructure and deployment documentation checks
+
+- `terraform fmt -check -recursive infra/terraform`: passed.
+- `terraform -chdir=infra/terraform validate`: attempted, exit code 1 because the required `hashicorp/aws ~> 6.0` provider was unavailable locally. No init/download/plan/AWS access occurred.
+- Corrected the guide’s invalid `/health/live` URL to `/health`; `/health` and `/health/ready` are the implemented endpoints.
+- Added the missing scoped Bedrock `GetFoundationModel` and `GetInferenceProfile` permissions required by the provider status implementation, alongside `InvokeModel`; AWS runtime permissions remain unverified.
+- Cost, security tradeoffs, manual deployment sequence, bootstrap behavior, S3 permissions, embedding model build-time availability, and migration-task order are described in `docs/deployment/AWS_DEPLOYMENT_GUIDE.md`, `docs/deployment/COST_ESTIMATION.md`, and `docs/release/AWS_DEPLOYMENT_REPORT.md`. Account-specific cost and service availability remain unknown.
+
+**Current acceptance verdict:** browser dialogs and workflow action controls remain **NOT VERIFIED**. The earlier 289-test PostgreSQL result remains reported evidence but was not rerun. No production or AWS readiness claim is made.
+
+The repository started this continuation clean at `main` / `6432f85bb3d95373b6f49497ff83503a959a2c59`. At report completion, the same HEAD remains, with no staged or untracked files and seven unstaged modified files created by the documentation, policy, and test updates in this continuation. No commit or push was made. A read-only Docker inventory showed the existing `final-acceptance-api-20261212` / `final-acceptance-db-20261212` and `enterprise-ai-api` / `enterprise-ai-db` containers running; this continuation did not query or modify database contents and did not restart or remove containers.

@@ -134,3 +134,51 @@ The persistent development database was not queried or modified. Existing contai
 6. Complete S3/runtime IAM, backup/restore, migration rollback, monitoring/alerts, dependency/image scans, independent security review, and production operational acceptance before real customer data or non-mock business actions.
 
 Commands for owner-run preparation are in [`../deployment/AWS_DEPLOYMENT_GUIDE.md`](../deployment/AWS_DEPLOYMENT_GUIDE.md). None of the cloud commands were executed for this report.
+
+## Final release verification continuation — 2026-12-13
+
+### Browser acceptance
+
+The authenticated dashboard check could not proceed: the active Chromium tab at `http://127.0.0.1:18081/dashboard/` showed the login form, and the user could not sign in during this continuation. Review, approval, rejection, escalation, information submission, mock execution, and status/history controls therefore remain **not browser-verified**. No credentials were inspected and no browser-side writes occurred.
+
+### Terraform review and validation
+
+Terraform inventory: `infra/terraform/main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`, `README.md`, `policies/bedrock-invoke.json.tftpl`, and `policies/tenant-object-storage.json.tftpl`.
+
+- Branch/HEAD at inspection start: `main` / `6432f85bb3d95373b6f49497ff83503a959a2c59`; worktree and index were clean.
+- Terraform is constrained to `hashicorp/aws ~> 6.0`; Terraform CLI is 1.17.3. There is no `.terraform.lock.hcl` or project-local provider plugin.
+- `terraform fmt -check -recursive infra/terraform` passed.
+- `terraform -chdir=infra/terraform validate` exited 1 with “Missing required provider”; no provider download, init, plan, AWS call, or apply was performed.
+- Review found one AWS permission mismatch: the app’s Bedrock status code calls `GetFoundationModel` or `GetInferenceProfile`, but the task IAM template initially allowed only `InvokeModel`. The template now includes those read-only actions, retaining exact configured ARN scope, and a focused regression test was added. It has not been run by pytest because pytest is absent from the host interpreters; no dependencies were installed. A standard-library policy-template render/assertion check passed. AWS IAM runtime behavior remains unverified.
+- The deployment guide now uses implemented `/health` and `/health/ready` routes instead of nonexistent `/health/live`.
+- S3 storage object keys and the task policy prefix align. S3 is private, versioned and server-encrypted. Terraform outputs referenced by the operator guide exist. Required user-specific Terraform values include `domain_name`, `route53_zone_id`, `budget_alert_email`, supported AZ/RDS version, a real immutable container image before service start, and approved Bedrock identifiers/ARNs when enabled.
+- Review risks: `DATABASE_SSLMODE=require` lacks server-certificate/hostname validation; ECS tasks run in public subnets with public IPs and broad TCP/443 egress; RDS is single-AZ; app-level tenant scoping has no PostgreSQL RLS; no WAF or tested cloud restore. These are demonstration limitations, not production-safe defaults.
+
+### AI and S3 configuration
+
+The guide’s Bedrock section matches the application’s `Converse` adapter and task-role credential use. Bedrock inference requires an account-enabled model/profile, region confirmation, model/profile ARN set, quota and pricing review. Model status uses separate read-only control-plane actions. The production Dockerfile is configured for runtime offline embeddings and requires the operator to build with `INCLUDE_EMBEDDING_MODEL=1`; without cached image weights, RAG fails closed. The task role S3 key scope matches both tenant-prefixed knowledge-document and model-artifact keys. No AWS SDK call was made.
+
+### Cost and manual deployment
+
+The planning estimate remains roughly **USD 80–120/month** for the assumptions in `docs/deployment/COST_ESTIMATION.md`: continuous single Fargate task, single-AZ small RDS, ALB, public IPv4, three secrets, and low storage/log volume in example region `us-east-1`. Bedrock inference is excluded; taxes, WAF, multi-AZ, high transfer/logs/backups, and account-level pricing are also excluded. The USD 100 budget sends notifications and does not limit charges. The owner must rerun AWS Pricing Calculator for the selected region, account, model, usage and lifecycle before provisioning.
+
+Manual owner sequence (not run here):
+
+1. Choose a dedicated non-production AWS account, region, existing public Route 53 zone/domain, valid AZs, supported RDS PostgreSQL minor release/pgvector, Bedrock model/profile, and budget. Confirm cost and email-alert subscription.
+2. Sign in using the approved AWS SSO profile; verify account and region locally.
+3. Copy `infra/terraform/terraform.tfvars.example` to ignored local `terraform.tfvars`; fill every account-specific value, model identifier and exact required ARN. Keep task count at zero and image placeholder until the image is available.
+4. Run `terraform -chdir=infra/terraform init`, review and commit the generated provider lock through the normal review process, then run `terraform -chdir=infra/terraform validate`. Stop if validation fails. Create and inspect a saved plan; review account, region, IAM, public ingress/egress, database, DNS, certificate, budget and cost. Only the owner should apply after their own approval.
+5. Populate the JWT, bootstrap, and runtime database Secrets Manager secrets using protected local files/console; never place values in source, tfvars, command literals or logs.
+6. Build the pinned production image for `linux/amd64` with `INCLUDE_EMBEDDING_MODEL=1`; verify image identity/scans. Authenticate to ECR and push only the reviewed immutable image. Update `container_image`; keep desired count zero; plan/review/apply the task definition.
+7. Wait for private RDS, run the one-off ECS migration/runtime-role task once with its migration task definition, public subnet IDs, app security group, and public IP egress; check task exit code/logs and migration head. Do not start the API before this succeeds.
+8. Set `desired_count=1`; plan/review/apply. Verify `/health`, `/health/ready`, ECS health, SNS alarm subscription, Bedrock status and one billable inference only if expressly intended.
+9. Privately open `/dashboard/platform.html`, create the first platform administrator using the one-time bootstrap token, sign in, create a synthetic tenant and administrator. Rotate/remove the bootstrap token and redeploy the task definition so running tasks no longer receive it.
+10. Run two-tenant acceptance, document/RAG checks, role separation, audit, backup/restore and mock-only action acceptance before any controlled demonstration. Do not send real business actions or customer data until independent production gates are closed.
+
+### Test and safety record
+
+The latest previously recorded PostgreSQL full suite is **289 passed, 0 skipped, 4 warnings, exit code 0** with command `python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests` in the isolated PostgreSQL runner. It was not rerun here. The newly added focused pytest test could not run because neither available host Python interpreter has pytest; no dependencies were installed. Terraform formatting and standard-library policy-template assertions passed. No database, AWS resource, external provider, Git history, commit, or push was changed in this continuation.
+
+**Final assessment:** suitable only as a candidate for a controlled AWS demonstration after provider-backed validation and the owner deployment steps; not ready for a controlled demonstration today because browser acceptance and AWS validation are incomplete. **Not production ready.**
+
+At completion, Git remains on `main` at `6432f85bb3d95373b6f49497ff83503a959a2c59`: no staged or untracked files, seven unstaged modified files from this continuation, and no commit or push. The existing acceptance and development containers were left running; no database content was queried or modified.

@@ -23,7 +23,7 @@ This directory contains **unapplied** Terraform for a single demonstration envir
 
 ## Local checks
 
-Run `terraform fmt -recursive` and `terraform fmt -check -recursive`. Terraform `validate` needs provider initialization. In this environment the AWS provider plugin is not cached, and it was not downloaded, so `terraform init` and `terraform validate` were not run. This HCL has not been plan-checked and requires an independent Terraform review before any cloud action.
+`terraform fmt -check -recursive` passed. `terraform validate` was attempted and exited 1 because the required `hashicorp/aws ~> 6.0` provider plugin is unavailable locally. No `terraform init` or provider download was performed. This HCL has not been provider-validated or plan-checked and requires an independent Terraform review before any cloud action. To validate in a controlled operator environment, run `terraform -chdir=infra/terraform init` followed by `terraform -chdir=infra/terraform validate`; this repository deliberately has no provider lock file yet.
 
 `terraform init`, `plan`, and especially `apply` are operator actions. `apply` creates billable resources and public DNS/TLS endpoints. The configuration sets `desired_count = 0` by default; the RDS instance, ALB, VPC public IPs, secrets, logs, and other resources can still incur cost while the service is stopped. The database and bucket have deletion protections; clean-up requires a separately reviewed removal plan and verified backup.
 

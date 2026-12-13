@@ -2,9 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "InvokeOnlySelectedBedrockModels",
+      "Sid": "UseAndCheckOnlySelectedBedrockModels",
       "Effect": "Allow",
-      "Action": ["bedrock:InvokeModel"],
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:GetFoundationModel",
+        "bedrock:GetInferenceProfile"
+      ],
       "Resource": ${jsonencode(model_arns)}
     }
   ]
