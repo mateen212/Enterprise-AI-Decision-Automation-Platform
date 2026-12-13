@@ -1,9 +1,9 @@
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 import json
 import math
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import joblib
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.ml.schemas import PURCHASE_FEATURES
 from backend.app.audit.service import append_audit_event
-from backend.app.ml.service import train_purchase_model
+from backend.app.ml.service import _read_artifact, train_purchase_model
 from backend.app.core.config import get_settings
 from backend.app.models import (
     BusinessRequest,
@@ -255,9 +255,7 @@ def train_and_evaluate_dataset(
             tenant_id,
             [{"features": item["features"], "label": item["label"]} for item in train_rows],
         )
-        artifact_root = Path(get_settings().model_artifact_root).resolve()
-        artifact_path = artifact_root / str(tenant_id) / f"{model.id.hex}.joblib"
-        pipeline = joblib.load(artifact_path)
+        pipeline = joblib.load(BytesIO(_read_artifact(tenant_id, model.id)))
 
         def metrics(rows):
             truth = [item["label"] for item in rows]

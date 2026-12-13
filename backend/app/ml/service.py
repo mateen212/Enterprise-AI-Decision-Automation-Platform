@@ -1,9 +1,11 @@
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 import json
 import math
 from pathlib import Path
+import pickle
 from uuid import UUID, uuid4
 
 import joblib
@@ -19,6 +21,10 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import get_settings
 from backend.app.decisions.payload import canonical_decision_payload
 from backend.app.ml.schemas import PURCHASE_FEATURES
+from backend.app.ml.artifact_storage import (
+    ArtifactStorageError,
+    create_model_artifact_storage,
+)
 from backend.app.models import (
     BusinessRequest,
     MLModel,
@@ -56,6 +62,25 @@ def _artifact_path(tenant_id: UUID, model_id: UUID) -> Path:
     if not path.is_relative_to(root):
         raise ModelConfigurationError("Model artifact path escaped its root")
     return path
+
+
+def _artifact_storage():
+    return create_model_artifact_storage(
+        get_settings(),
+        local_path_resolver=_artifact_path,
+    )
+
+
+def _write_artifact(tenant_id: UUID, model_id: UUID, content: bytes) -> None:
+    _artifact_storage().put(tenant_id, model_id, content)
+
+
+def _read_artifact(tenant_id: UUID, model_id: UUID) -> bytes:
+    return _artifact_storage().get(tenant_id, model_id)
+
+
+def _delete_artifact(tenant_id: UUID, model_id: UUID) -> None:
+    _artifact_storage().delete(tenant_id, model_id)
 
 
 def _canonical_training_data(examples: list[dict]) -> str:
@@ -103,10 +128,10 @@ def train_purchase_model(
     pipeline.fit(x_train, y_train)
     accuracy = float(accuracy_score(y_test, pipeline.predict(x_test)))
     model_id = uuid4()
-    artifact = _artifact_path(tenant_id, model_id)
-    artifact.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    joblib.dump(pipeline, artifact)
-    artifact.chmod(0o600)
+    artifact_buffer = BytesIO()
+    joblib.dump(pipeline, artifact_buffer)
+    artifact_bytes = artifact_buffer.getvalue()
+    _write_artifact(tenant_id, model_id, artifact_bytes)
     canonical_data = _canonical_training_data(examples)
     model = MLModel(
         id=model_id,
@@ -133,13 +158,13 @@ def train_purchase_model(
         created_at=datetime.now(timezone.utc),
     )
     db.add(model)
-    artifact_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    artifact_digest = hashlib.sha256(artifact_bytes).hexdigest()
     model.metadata_json["artifact_sha256"] = artifact_digest
     try:
         db.commit()
     except SQLAlchemyError:
         db.rollback()
-        artifact.unlink(missing_ok=True)
+        _delete_artifact(tenant_id, model_id)
         raise
     db.refresh(model)
     return model
@@ -174,13 +199,14 @@ def activate_purchase_model(
             "Candidate model requires an independent promotion approval"
         )
     expected_artifact_key = f"{tenant_id}/{model.id.hex}.joblib"
-    if (
-        model.artifact_key != expected_artifact_key
-        or not _artifact_path(tenant_id, model.id).is_file()
-    ):
+    if model.artifact_key != expected_artifact_key:
         raise ModelArtifactUnavailable("Candidate model artifact is unavailable")
     expected_checksum = (model.metadata_json or {}).get("artifact_sha256")
-    actual_checksum = hashlib.sha256(_artifact_path(tenant_id, model.id).read_bytes()).hexdigest()
+    try:
+        artifact_bytes = _read_artifact(tenant_id, model.id)
+    except (FileNotFoundError, ArtifactStorageError) as error:
+        raise ModelArtifactUnavailable("Candidate model artifact is unavailable") from error
+    actual_checksum = hashlib.sha256(artifact_bytes).hexdigest()
     if not expected_checksum or expected_checksum != actual_checksum:
         raise ModelArtifactUnavailable("Candidate model artifact checksum is invalid")
     if not model.metrics_json or (
@@ -321,12 +347,16 @@ def predict_purchase_request(
     expected_artifact_key = f"{tenant_id}/{model.id.hex}.joblib"
     if model.artifact_key != expected_artifact_key:
         raise ModelConfigurationError("Model artifact reference is invalid")
-    artifact = _artifact_path(tenant_id, model.id)
-    if not artifact.is_file():
-        raise ModelArtifactUnavailable("The model artifact is missing")
     try:
-        pipeline = joblib.load(artifact)
-    except (EOFError, ImportError, OSError, ValueError) as error:
+        artifact_bytes = _read_artifact(tenant_id, model.id)
+    except (FileNotFoundError, ArtifactStorageError) as error:
+        raise ModelArtifactUnavailable("The model artifact is missing") from error
+    expected_checksum = (model.metadata_json or {}).get("artifact_sha256")
+    if not expected_checksum or hashlib.sha256(artifact_bytes).hexdigest() != expected_checksum:
+        raise ModelArtifactUnavailable("The model artifact checksum is invalid")
+    try:
+        pipeline = joblib.load(BytesIO(artifact_bytes))
+    except (EOFError, ImportError, OSError, ValueError, pickle.UnpicklingError) as error:
         raise ModelArtifactUnavailable(
             "The model artifact could not be loaded"
         ) from error

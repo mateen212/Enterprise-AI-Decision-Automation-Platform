@@ -1,0 +1,30 @@
+project_name  = "enterprise-ai"
+environment   = "demo"
+aws_region    = "us-east-1"
+
+# Confirm both AZs and the RDS PostgreSQL minor version are offered in your region.
+availability_zones = ["us-east-1a", "us-east-1b"]
+
+# The domain must already be hosted in the supplied public Route 53 zone.
+domain_name     = "ai-demo.example.com"
+route53_zone_id = "Z0123456789EXAMPLE"
+budget_alert_email = "operator@example.com"
+monthly_budget_usd = 100
+
+db_engine_version          = "17.12"
+db_instance_class           = "db.t4g.small"
+db_allocated_storage_gib    = 20
+
+# Keep at zero for initial provisioning. Set a real immutable ECR image URI and
+# desired_count = 1 only after secrets are set and the migration task succeeds.
+container_image = ""
+desired_count   = 0
+
+# Choose an account/region-approved model and supply every exact invoke ARN.
+llm_provider            = "bedrock"
+bedrock_model_id        = ""
+bedrock_invoke_model_arns = []
+
+tags = {
+  Owner = "replace-with-owner"
+}

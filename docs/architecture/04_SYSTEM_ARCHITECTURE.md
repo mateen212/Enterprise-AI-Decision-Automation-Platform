@@ -23,7 +23,7 @@ flowchart LR
 
 ## Boundaries
 
-The request API accepts all six blueprint categories as tenant-scoped intake. Only purchase requests have the current workflow, decision, approval, and mock automation path; other categories remain submitted for intake and do not expose purchase actions. The purchase workflow exposes an explicit run endpoint that performs validation and evidence steps, then leaves the request `ready_for_decision`. The caller separately evaluates the decision and separately invokes mock automation when authorized. This is a deliberately staged process in the present API, not a single orchestration transaction. Dashboard views data; it does not bypass service-level authorization. Integration adapters for real ERP, payments, or live LLM providers are not implemented.
+All six categories have tenant-scoped intake and separate domain policy/review/mock-action paths. Complaints, financial transactions, employee requests, vendor invoices, and operational issues are manually staged: an authorized evaluator processes them, an independent authorized reviewer acts when policy requires it, and an executor invokes a mock action after revalidation. Purchase requests additionally expose the ML, knowledge retrieval, and structured LLM evidence workflow. That purchase workflow leaves the request `ready_for_decision`; decision evaluation, human approval, and mock automation remain separate API calls. This is a deliberately staged design, not a single orchestration transaction or background queue. Dashboard visibility does not bypass service authorization. No real ERP, payment, HR, AP, support, or incident action is integrated.
 
 ## Runtime and failure handling
 
@@ -31,7 +31,7 @@ FastAPI middleware adds correlation IDs, bounded request metrics, and structured
 
 ## Deployment state
 
-Docker build copies the dashboard into the API image. Compose health checks the database readiness endpoint. There is no deployed cloud infrastructure, queue, distributed scheduler, centralized metrics backend, or high availability configuration in this repository.
+Docker build copies the dashboard into the API image. Compose health checks the database readiness endpoint. Unapplied Terraform source is present under `infra/terraform`; no cloud infrastructure has been deployed. There is no queue, distributed scheduler, centralized metrics backend, or high availability configuration in this repository.
 
 ## Runtime and authorization sequence
 
@@ -42,7 +42,7 @@ sequenceDiagram
   participant WF as Module 7
   participant ML as Module 5
   participant KB as Module 4
-  participant LLM as Module 6 / Ollama
+  participant LLM as Module 6 / Ollama or Bedrock adapter
   participant DEC as Module 8
   participant AUTO as Module 9 mock adapter
   participant DB as PostgreSQL

@@ -4,7 +4,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \
     HF_HOME=/app/models/artifacts/huggingface \
-    TRANSFORMERS_CACHE=/app/models/artifacts/huggingface
+    TRANSFORMERS_CACHE=/app/models/artifacts/huggingface \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1
+
+ARG INCLUDE_EMBEDDING_MODEL=0
 
 WORKDIR /app
 
@@ -21,6 +25,14 @@ RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.or
 COPY --chown=app:app backend/ ./backend/
 COPY --chown=app:app frontend/ ./frontend/
 COPY --chown=app:app alembic.ini ./alembic.ini
+
+# Model acquisition is opt-in at image-build time. Runtime remains offline and
+# EMBEDDING_LOCAL_FILES_ONLY=true fails closed if these files are absent.
+RUN if [ "$INCLUDE_EMBEDDING_MODEL" = "1" ]; then \
+      python -m backend.app.scripts.prepare_embedding_model \
+        --allow-download \
+        --cache-dir /app/models/artifacts/huggingface; \
+    fi
 
 USER 10001:10001
 

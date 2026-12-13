@@ -1,6 +1,6 @@
 # Enterprise AI Platform — Project Learning Guide
 
-**Purpose:** explain the platform in approachable terms for a project presentation and guide a developer through the code. This document describes the current implementation and the evidence from the isolated acceptance run dated 2026-12-12. A blueprint is intent; it is not proof that a capability is running.
+**Purpose:** explain the platform in approachable terms for a project presentation and guide a developer through the code. This document describes the source implementation and links to dated evidence. A blueprint is intent; it is not proof that a capability is running.
 
 ## 1. The business problem
 
@@ -15,7 +15,7 @@ The central safety rule is that a model or LLM can provide evidence or a recomme
 - **Relational source of truth:** PostgreSQL stores tenant, user and role information, requests, policies and versions, workflow/decision/review events, model metadata, and mock automation records. SQLAlchemy maps Python objects to the schema; Alembic describes forward schema changes.
 - **Tenant ownership:** tenant-owned records carry a tenant identity and application services scope queries to the authenticated tenant. The application derives tenant context from the authenticated user. PostgreSQL Row-Level Security is not enabled, so database isolation currently relies on application checks and tests.
 - **Flexible request details:** common request fields live in the shared business-request record; validated category-specific fields are placed in structured `category_details` within the request payload. Shared validation is used by request intake and CSV mapping.
-- **Knowledge data:** uploaded document metadata and chunks are stored in PostgreSQL; vectors use pgvector. Local document bytes use tenant/document-scoped filesystem paths. An optional Boto3 storage adapter writes and deletes S3 objects, but its production AWS read path has not been implemented or verified.
+- **Knowledge data:** uploaded document metadata and chunks are stored in PostgreSQL; vectors use 384-dimensional pgvector embeddings. Local document bytes use tenant/document-scoped filesystem paths. The Boto3 S3 adapter supports write, read, metadata and delete; authorized download routes are admin-only and tenant-scoped. The adapter is mock-tested locally, not run against AWS.
 - **Audit/history:** request events, decisions, approvals, automation actions, and audit records provide related but distinct histories. Mock execution records explicitly say they did not call a live provider.
 
 Useful source files:
@@ -32,8 +32,8 @@ Treat these as separate tools with limited jobs:
 
 1. **Deterministic classification:** complaint and domain-workflow classifications use validated fields and explicit rules/keywords. That is not a trained ML prediction.
 2. **Traditional ML:** the purchase-risk service loads a versioned scikit-learn model and records the model/prediction evidence. Candidate review and activation are separate governance actions. In this acceptance, a model trained from 40 synthetic examples was activated only in the isolated tenant; its synthetic score must not be interpreted as real-world accuracy.
-3. **RAG:** the knowledge service embeds document chunks and uses tenant-scoped pgvector search. In the current isolated acceptance environment, complaint processing reported the local embedding model unavailable. No retrieval success is claimed for that complaint.
-4. **LLM:** the provider adapter is intended to return structured advisory analysis. The dashboard reported local Ollama `qwen2.5:3b` unavailable (`local_provider_unreachable`). No LLM analysis was run in this acceptance.
+3. **RAG:** `backend/app/knowledge/service.py` embeds document chunks with `sentence-transformers/all-MiniLM-L6-v2` and performs tenant-filtered pgvector cosine search. `backend/app/scripts/prepare_embedding_model.py` verifies the local model cache offline by default; the dedicated PostgreSQL acceptance test generated real embeddings and retrieved a synthetic tenant-scoped passage. A historical browser complaint attempt still reported its model unavailable because that older acceptance container did not have the model cache mounted.
+4. **LLM:** `backend/app/llm/provider.py` supports Ollama and AWS Bedrock Converse. The local provider checks model presence and has a request timeout; Bedrock is configured through its SDK credential chain and supports foundation model or inference-profile status checks. Output is validated by `backend/app/llm/service.py` and remains advisory. No paid or live provider inference is claimed by this source/configuration work; the historical dashboard check reported Ollama `qwen2.5:3b` unavailable.
 
 If model weights are not cached, retrieval fails explicitly; it must not silently substitute fabricated evidence or download a model from the internet. The deterministic decision service remains authoritative when ML, RAG, or LLM output is absent or stale.
 
@@ -79,19 +79,19 @@ Airflow is not part of this runtime. It may be installed on a developer machine,
 
 ## 6. AWS deployment preparation and SDK usage
 
-There is no AWS deployment in this repository state and no Terraform infrastructure yet. A reasonable candidate topology is:
+No AWS deployment exists. Terraform source for a demonstration topology is present under `infra/terraform/`; it has not been initialized with the AWS provider, planned, or applied. The candidate topology is:
 
 - **ECS Fargate** to run the containerized API without managing hosts.
 - **RDS for PostgreSQL** as the relational source of truth; confirm pgvector version availability for the selected PostgreSQL minor version and region before choosing it.
-- **Private S3** for durable uploaded documents after read/download, encryption, retention, and tenant-scoped key handling are complete.
+- **Private versioned S3** for durable uploaded documents and model artifacts using tenant-prefixed object keys.
 - **ECR** for immutable container images.
-- **Secrets Manager** for application/database secret references, with KMS-backed encryption and rotation design.
+- **Secrets Manager** for application/database secret references; separate ECS execution and task roles avoid long-lived static AWS keys.
 - **IAM task roles** to grant the application only the required object permissions using temporary role credentials.
 - **Application Load Balancer + ACM** for HTTPS ingress; Route 53 only if the project has an approved domain.
 - **CloudWatch** for structured logs, metrics, dashboards, alarms, and retention.
-- **Bedrock** is only a possible future LLM provider. It is not integrated or tested here.
+- **Bedrock** adapter code is implemented for structured advisory analysis, but it has not been invoked against AWS or tested with a live model.
 
-The code-level SDK adapter is `S3KnowledgeStorage` in `backend/app/knowledge/storage.py`; `boto3` is pinned in `backend/requirements.txt`. Application setup goes through `create_knowledge_storage(settings)`. The adapter currently implements object `put` and `delete`; do not assume it can download a document. It uses the SDK credential chain and should receive credentials from an ECS task role in cloud runtime—do not embed long-lived AWS access keys in `.env`, source code, task JSON, or browser storage.
+The code-level document adapter is `S3KnowledgeStorage` in `backend/app/knowledge/storage.py`; model artifacts use `S3ModelArtifactStorage` in `backend/app/ml/artifact_storage.py`. Factories select local or S3 from settings. Both use Boto3's credential chain; ECS should supply task-role credentials. Object keys contain opaque tenant/document or tenant/model UUIDs, not user filenames. S3 mock tests cover reads, metadata, tenant-scoped keys and sanitized failures. No real AWS read or write has occurred.
 
 Illustrative application use (not a command to upload data):
 
@@ -100,15 +100,16 @@ storage = create_knowledge_storage(settings)
 storage.put(tenant_id, document_id, document_bytes)
 ```
 
-Before enabling S3, finish and test authorized reads/downloads, an encrypted private bucket, public-access blocking, versioning and retention, least-privilege tenant-prefix IAM policies, and recovery. ML model artifacts still use local filesystem paths, so horizontally scaled tasks also need a durable artifact design.
+Before enabling S3 for customer records, run cloud acceptance for upload/download/delete, bucket version recovery, retention, IAM prefix policy and restore. ML model artifact SHA-256 is checked before activation and again before inference; this does not establish a live S3 deployment.
 
 Current preparation documents:
 
-- `docs/architecture/AWS_DEPLOYMENT_ARCHITECTURE.md` — candidate topology and historical planning estimate.
-- `docs/operations/AWS_DEPLOYMENT_RUNBOOK.md` — gated release, migration, and rollback sequence.
+- `infra/terraform/` — unapplied VPC, RDS, S3, ECS, ECR, IAM, HTTPS, logging, budget and alert resources.
+- `docs/architecture/AWS_DEPLOYMENT_ARCHITECTURE.md` — current topology, service choices and security boundaries.
+- `docs/deployment/AWS_DEPLOYMENT_GUIDE.md` and `docs/deployment/COST_ESTIMATION.md` — operator-run commands and a screening estimate.
 - `docs/release/AWS_DEPLOYMENT_REPORT.md` — status: not deployed.
 
-AWS's supported pgvector versions change with engine releases; check the [RDS PostgreSQL extension matrix](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html). The ECS task role is the intended SDK identity mechanism; see [ECS task IAM roles](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html). Rebuild a regional cost estimate with the AWS Pricing Calculator immediately before seeking spending approval; the existing estimate is only a historical screening estimate.
+AWS's supported pgvector versions change with engine releases; check the [RDS PostgreSQL extension matrix](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html). The ECS task role is the intended SDK identity mechanism; see [ECS task IAM roles](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html). The current USD 80–120 monthly range in `docs/deployment/COST_ESTIMATION.md` is a dated screening estimate, not a quote; recalculate in the AWS Pricing Calculator for the selected account, region, and configuration before seeking spending approval.
 
 ## 7. Monitoring, security, and cost controls
 
@@ -119,6 +120,8 @@ AWS's supported pgvector versions change with engine releases; check the [RDS Po
 - **Tenant isolation limitation:** current tests and services apply application-level tenant filters; RLS is absent. Production review must add adversarial tenant tests and decide whether to implement RLS with transaction-scoped context and connection-reuse tests.
 - **Monitoring:** readiness reports database connectivity; request/workflow events and audit records provide application history. Production still needs centralized alerts, retention, alert ownership, and operational response drills.
 - **Cost:** begin with one small API service, one database, and object storage; scale from measured workloads. Use tags, budgets/alerts, log retention, request/egress controls, and a current calculator estimate. Bedrock inference, multi-AZ database, load balancing, NAT, backups, and traffic transfer can dominate a small demonstration budget.
+
+The Terraform plan uses ECS tasks in public subnets with public IPs to avoid NAT costs; only the ALB can ingress to app port 8000, and the database remains private. This is a cost trade-off. The current DB config uses `sslmode=require`; it encrypts transport but does not verify hostname/certificate. Before customer data, use `verify-full` with a maintained RDS CA bundle. RLS is still absent, Terraform state is local, and no cloud restore has been rehearsed.
 
 ## 8. How to run and use the local project
 
@@ -146,19 +149,19 @@ Run tests only against an isolated database or the isolated in-memory test fixtu
 python -m pytest -q -p no:cacheprovider backend/app/tests
 ```
 
-For AWS, use the deployment runbook after an owner has approved account, region, cost, IaC and security boundaries. This project was not deployed; the current continuation did not contact AWS.
+For AWS, follow the operator guide after reviewing the account, region, cost, IaC and security boundaries. The current continuation did not contact AWS. Terraform formatting was checked; provider-backed validation was not run because no AWS provider plugin was cached and downloads were not made.
 
 ## 9. Acceptance evidence and known limitations
 
-The latest isolated suite run reported **235 passed, 41 skipped, 3 dependency deprecation warnings; exit code 0**. The PostgreSQL-specific pytest tests were skipped because no separate test URL was supplied. The isolated API acceptance environment itself used PostgreSQL and was at Alembic head `d2471c9e83aa`.
+The inherited isolated API acceptance report records six synthetic workflow submissions and lifecycle stages; some actions were API-verified and some UI-verified. The current continuation adds a focused SQLite suite and a newly created, isolated PostgreSQL test database; exact final counts and actual RAG verification are recorded in [`docs/testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md) after completion.
 
-The dashboard submitted all six synthetic request types. The purchase UI completed an approved mock PO. Complaint and financial/employee/invoice/operational policy and review/action stages were executed through the isolated authenticated API and their resulting dashboard history was checked. The current LLM is unreachable and complaint embedding weights were missing. The local acceptance cannot prove RLS, real-world model quality, production uptime, real integrations, cloud restore, or browser prompt interactions that the test browser did not expose.
+No new browser action is claimed in this continuation unless listed in the acceptance report. Local cached embedding verification and PostgreSQL tests do not establish AWS inference, production model quality, real integrations, RLS, uptime, backup restore, or live ERP behavior.
 
 See [`BROWSER_BASED_FULL_PROJECT_ACCEPTANCE_REPORT.md`](../release/BROWSER_BASED_FULL_PROJECT_ACCEPTANCE_REPORT.md) for the detailed evidence, and [`COMPLAINT_WORKFLOW_TECHNICAL_HANDOVER.md`](../complaints/COMPLAINT_WORKFLOW_TECHNICAL_HANDOVER.md) for complaint architecture and instructor Q&A.
 
 ## 10. Five-minute project explanation and study order
 
-**Short explanation:** “This is a multi-tenant FastAPI platform for six kinds of business requests. PostgreSQL stores tenants, request state, policies, decisions, approvals, and audit history; pgvector is used for tenant policy retrieval. Purchase requests use a staged workflow and a governed scikit-learn risk model when evidence is available. Other request types are manually triaged through deterministic tenant policies. Humans review sensitive outcomes, and current external actions are mock-only and idempotent. LLM output is advisory and currently unavailable in the local acceptance environment. The local demo has two synthetic tenants and role separation, but application filtering—not PostgreSQL RLS—enforces tenant isolation. AWS architecture and an S3 Boto3 adapter are prepared in part, but there is no IaC or AWS deployment. The latest suite had 235 passes and 41 PostgreSQL-specific skips, so production readiness is not claimed.”
+**Short explanation:** “This is a multi-tenant FastAPI platform for six categories of business requests. PostgreSQL stores tenant-scoped request and governance records, with pgvector for policy retrieval. Purchase risk can use a governed scikit-learn model; workflow actions remain deterministic and human approval remains separate. Other categories use manual processing and structured tenant policies. Ollama and Bedrock are advisory provider adapters; no LLM can authorize. Document and model-artifact S3 adapters, Terraform source, migration/runbook instructions, and mocked tests are present, but AWS has not been used. Current PostgreSQL tests are run against a disposable database; application filtering rather than PostgreSQL RLS enforces tenant scope. All business integrations remain mock-only, so this is not production readiness.”
 
 Study source in this order:
 

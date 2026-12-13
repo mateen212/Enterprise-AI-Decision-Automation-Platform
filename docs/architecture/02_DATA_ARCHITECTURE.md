@@ -12,7 +12,7 @@ Audit records carry typed linkage columns and redacted metadata. A PostgreSQL tr
 
 ## Isolation and retention
 
-Queries should include tenant predicates; tenant-scoped APIs derive the tenant from authentication. Do not assume a UUID alone is an access boundary. Database isolation is enforced in application code and constraints rather than PostgreSQL row-level security. Document and model files use local filesystem paths in development; an object-storage lifecycle is not implemented. Retention, legal hold, and tenant deletion orchestration are not complete platform policies.
+Queries should include tenant predicates; tenant-scoped APIs derive the tenant from authentication. Do not assume a UUID alone is an access boundary. Database isolation is enforced in application code and constraints rather than PostgreSQL row-level security. Knowledge documents and model artifacts have local and optional S3 storage adapters with tenant-prefixed keys; mocked S3 tests cover read/write/delete/metadata and checksum paths, but no AWS object has been accessed. Retention, legal hold, version recovery, and tenant deletion orchestration are not complete platform policies.
 
 ## Migration discipline
 
@@ -37,7 +37,7 @@ flowchart LR
   ACT --> AUD
 ```
 
-The database schema includes JSON/JSONB for request-specific payload, evidence snapshots, evaluation results, metadata, and dataset snapshot splits. Stable authorization identifiers, tenant relations, workflow state, action status, model version, hashes, and timestamps remain typed columns. Knowledge text and 384-dimensional embeddings live in PostgreSQL/pgvector; source files and model artifacts are local filesystem paths in development, not S3.
+The database schema includes JSON/JSONB for request-specific payload, evidence snapshots, evaluation results, metadata, and dataset snapshot splits. Stable authorization identifiers, tenant relations, workflow state, action status, model version, hashes, and timestamps remain typed columns. Knowledge text and 384-dimensional embeddings live in PostgreSQL/pgvector. Source files and model artifacts use local storage in development or the optional tenant-scoped S3 adapters when configured. The S3 path is unit-tested with fake clients only and has not been runtime-verified in AWS.
 
 Treat credentials and access tokens as secrets (not stored in business/audit JSON); request content, policy documents, verified labels, and vendor/employee details as confidential tenant data; model artifacts and evaluation records as restricted; and operational health/aggregate counts as internal. At-rest encryption, TLS, and backup encryption depend on deployment configuration; local development is not a compliance guarantee. APIs derive tenant from authenticated identity and include tenant predicates. There is no DB RLS.
 
@@ -45,4 +45,4 @@ Treat credentials and access tokens as secrets (not stored in business/audit JSO
 
 Lineage links request -> workflow -> evidence -> decision/approval -> automation and verified feedback -> dataset hash -> candidate evaluation -> promotion/activation. Historical prediction and decision records remain tenant scoped after model change. Feedback snapshot JSON creates a retained copy of training features; set retention and deletion rules before production. Existing local document/model directories have no scheduled retention or object lifecycle.
 
-Local database persistence is configured by Compose. Production design should use private RDS, encrypted automated backups and point-in-time recovery, S3 for durable tenant-scoped documents/artifacts if adopted, versioning/lifecycle controls, and periodic restore rehearsals. RPO/RTO values are not specified and must be defined by the owner. Migration lineage is in Alembic; the Modules 10/11 migrations are additive apart from audit triggers and schema constraints, and the audit migration has no downgrade.
+Local database persistence is configured by Compose. The unapplied Terraform design uses private single-AZ RDS, encrypted automated backups and tenant-scoped versioned S3; these are source configuration, not deployed controls. RPO/RTO values are not specified and must be defined by the owner. A disposable PostgreSQL 17 + pgvector database was migrated from empty through head `d2471c9e83aa` for this acceptance run; the persistent development database was not changed. Migration lineage is in Alembic; the audit migration has no downgrade.

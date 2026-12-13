@@ -4,8 +4,9 @@ import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
@@ -19,7 +20,16 @@ class Settings(BaseSettings):
     app_version: str = "0.3.0"
     environment: str = "development"
 
-    database_url: str = Field(alias="DATABASE_URL")
+    database_url: str | None = Field(default=None, alias="DATABASE_URL", repr=False)
+    database_host: str | None = Field(default=None, alias="DATABASE_HOST")
+    database_port: int = Field(default=5432, alias="DATABASE_PORT", ge=1, le=65535)
+    database_name: str | None = Field(default=None, alias="DATABASE_NAME")
+    database_username: str | None = Field(default=None, alias="DATABASE_USERNAME", repr=False)
+    database_password: SecretStr | None = Field(default=None, alias="DATABASE_PASSWORD", repr=False)
+    database_sslmode: Literal["require", "verify-ca", "verify-full"] = Field(
+        default="require", alias="DATABASE_SSLMODE"
+    )
+    database_sslrootcert: str | None = Field(default=None, alias="DATABASE_SSLROOTCERT")
 
     sql_echo: bool = False
 
@@ -142,6 +152,26 @@ class Settings(BaseSettings):
         alias="MODEL_ARTIFACT_ROOT",
     )
 
+    model_artifact_backend: Literal["local", "s3"] = Field(
+        default="local",
+        alias="MODEL_ARTIFACT_BACKEND",
+    )
+
+    model_artifact_s3_bucket: str | None = Field(
+        default=None,
+        alias="MODEL_ARTIFACT_S3_BUCKET",
+    )
+
+    model_artifact_s3_prefix: str = Field(
+        default="enterprise-ai",
+        alias="MODEL_ARTIFACT_S3_PREFIX",
+    )
+
+    model_artifact_s3_region: str | None = Field(
+        default=None,
+        alias="MODEL_ARTIFACT_S3_REGION",
+    )
+
     ollama_base_url: str = Field(
         default="http://host.docker.internal:11434",
         alias="OLLAMA_BASE_URL",
@@ -158,6 +188,15 @@ class Settings(BaseSettings):
         ge=1.0,
         le=120.0,
     )
+
+    llm_provider: Literal["ollama", "bedrock"] = Field(
+        default="ollama",
+        alias="LLM_PROVIDER",
+    )
+
+    bedrock_model_id: str | None = Field(default=None, alias="BEDROCK_MODEL_ID")
+
+    bedrock_region: str | None = Field(default=None, alias="BEDROCK_REGION")
 
     # Operator-only, provisional default; business owners must validate before production.
     ml_prediction_max_age_hours: float = Field(
@@ -178,6 +217,24 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security_settings(self):
+        if not self.database_url:
+            if not all((self.database_host, self.database_name, self.database_username, self.database_password)):
+                raise ValueError(
+                    "Set DATABASE_URL or all of DATABASE_HOST, DATABASE_NAME, "
+                    "DATABASE_USERNAME, and DATABASE_PASSWORD."
+                )
+            query = {"sslmode": self.database_sslmode}
+            if self.database_sslrootcert:
+                query["sslrootcert"] = self.database_sslrootcert
+            self.database_url = URL.create(
+                "postgresql+psycopg",
+                username=self.database_username,
+                password=self.database_password.get_secret_value(),
+                host=self.database_host,
+                port=self.database_port,
+                database=self.database_name,
+                query=query,
+            ).render_as_string(hide_password=False)
         if self.platform_bootstrap_token == "":
             self.platform_bootstrap_token = None
         if self.platform_bootstrap_token is not None and len(self.platform_bootstrap_token) < 32:
@@ -192,6 +249,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "KNOWLEDGE_S3_BUCKET is required when KNOWLEDGE_STORAGE_BACKEND=s3."
             )
+        if self.model_artifact_backend == "s3" and not self.model_artifact_s3_bucket:
+            raise ValueError(
+                "MODEL_ARTIFACT_S3_BUCKET is required when MODEL_ARTIFACT_BACKEND=s3."
+            )
+        if self.llm_provider == "bedrock" and not self.bedrock_model_id:
+            raise ValueError("BEDROCK_MODEL_ID is required when LLM_PROVIDER=bedrock.")
         secret_bytes = bytes.fromhex(self.jwt_secret_key)
 
         if len(set(secret_bytes)) < 16:

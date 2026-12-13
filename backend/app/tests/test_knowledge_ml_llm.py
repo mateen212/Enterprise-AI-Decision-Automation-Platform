@@ -25,11 +25,12 @@ from backend.app.knowledge.service import (
     parse_document,
 )
 from backend.app.knowledge.storage import (
+    KnowledgeObject,
     KnowledgeStorageUnavailable,
     LocalKnowledgeStorage,
     S3KnowledgeStorage,
 )
-from backend.app.llm.provider import LLMProviderError, OllamaProvider
+from backend.app.llm.provider import BedrockProvider, LLMProviderError, OllamaProvider
 from backend.app.llm.service import (
     AnalysisUnavailable,
     analyze_purchase_request,
@@ -43,6 +44,10 @@ from backend.app.api.routes.requests import PurchaseRequestCreate
 from backend.app.main import app
 from backend.app.ml import service as ml_service
 from backend.app.ml.schemas import TrainingExample
+from backend.app.ml.artifact_storage import (
+    ArtifactStorageError,
+    S3ModelArtifactStorage,
+)
 from backend.app.ml.service import (
     ModelArtifactUnavailable,
     activate_purchase_model,
@@ -57,8 +62,11 @@ from backend.app.models import (
     MLPrediction,
     MLModel,
     ModelPromotionApproval,
+    KnowledgeDocument,
+    Role,
     Tenant,
     User,
+    UserRole,
 )
 
 
@@ -150,6 +158,14 @@ def test_local_storage_uses_tenant_and_document_ids(tmp_path):
     path = tmp_path / str(tenant_id) / f"{document_id.hex}.bin"
     assert path.read_bytes() == b"private policy"
     assert path.stat().st_mode & 0o777 == 0o600
+    stored = storage.get(tenant_id, document_id)
+    metadata = storage.metadata(tenant_id, document_id)
+    assert stored.content == b"private policy"
+    assert stored.content_type == "text/plain; charset=utf-8"
+    assert metadata.size == len(b"private policy")
+    assert metadata.etag == stored.etag
+    with pytest.raises(FileNotFoundError):
+        storage.get(uuid4(), document_id)
     storage.delete(tenant_id, document_id)
     assert not path.exists()
 
@@ -190,6 +206,87 @@ def test_knowledge_ingestion_persists_tenant_scoped_content(
     assert chunk.content == "Purchases over the limit require review."
     assert len(chunk.embedding) == 384
     assert (tmp_path / str(tenant_id) / f"{document.id.hex}.bin").exists()
+
+
+def test_knowledge_document_download_is_admin_only_and_tenant_scoped(
+    db_session,
+    monkeypatch,
+):
+    from backend.app.api.routes import knowledge as knowledge_route
+
+    tenant_id, user_id = create_tenant_user(db_session)
+    foreign_tenant_id, _ = create_tenant_user(db_session)
+    admin_role = Role(name="admin")
+    employee_role = Role(name="employee")
+    db_session.add_all([admin_role, employee_role])
+    db_session.flush()
+    role_assignment = UserRole(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        role_id=admin_role.id,
+    )
+    db_session.add(role_assignment)
+    own_document = KnowledgeDocument(
+        tenant_id=tenant_id,
+        title="Synthetic policy",
+        version="v1",
+        status="indexed",
+        storage_key="opaque-key",
+        embedding_model="test-model",
+    )
+    foreign_document = KnowledgeDocument(
+        tenant_id=foreign_tenant_id,
+        title="Private foreign policy",
+        version="v1",
+        status="indexed",
+        storage_key="opaque-key",
+        embedding_model="test-model",
+    )
+    db_session.add_all([own_document, foreign_document])
+    db_session.commit()
+
+    class FakeStorage:
+        calls = []
+
+        def get(self, scoped_tenant_id, document_id):
+            self.calls.append((scoped_tenant_id, document_id))
+            return KnowledgeObject(b"synthetic policy", "text/plain; charset=utf-8", 16, "etag")
+
+    storage = FakeStorage()
+    monkeypatch.setattr(knowledge_route, "_storage", lambda: storage)
+
+    def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[get_current_user] = lambda: db_session.get(User, user_id)
+    try:
+        with TestClient(app) as client:
+            own_response = client.get(f"/api/v1/knowledge/documents/{own_document.id}/content")
+            foreign_response = client.get(f"/api/v1/knowledge/documents/{foreign_document.id}/content")
+            assert own_response.status_code == 200
+            assert own_response.content == b"synthetic policy"
+            assert own_response.headers["x-content-type-options"] == "nosniff"
+            assert own_response.headers["cache-control"] == "private, no-store"
+            assert f"knowledge-{own_document.id.hex}.txt" in own_response.headers["content-disposition"]
+            assert foreign_response.status_code == 404
+            assert storage.calls == [(tenant_id, own_document.id)]
+
+            db_session.delete(role_assignment)
+            db_session.flush()
+            db_session.add(UserRole(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                role_id=employee_role.id,
+            ))
+            db_session.flush()
+            unauthorized_response = client.get(
+                f"/api/v1/knowledge/documents/{own_document.id}/content"
+            )
+            assert unauthorized_response.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_training_examples_reject_unknown_fields_and_boolean_features():
@@ -245,6 +342,99 @@ def test_s3_knowledge_storage_sanitizes_sdk_errors():
     with pytest.raises(KnowledgeStorageUnavailable, match="write failed") as error:
         storage.put(uuid4(), uuid4(), b"synthetic policy")
     assert "private sdk detail" not in str(error.value)
+
+
+def test_s3_knowledge_storage_reads_and_returns_metadata():
+    class Body:
+        closed = False
+
+        def read(self):
+            return b"synthetic policy"
+
+        def close(self):
+            self.closed = True
+
+    class FakeS3Client:
+        def __init__(self):
+            self.body = Body()
+            self.keys = []
+
+        def get_object(self, **kwargs):
+            self.keys.append(kwargs["Key"])
+            return {"Body": self.body, "ContentType": "text/plain; charset=utf-8", "ContentLength": 16, "ETag": '"e1"'}
+
+        def head_object(self, **kwargs):
+            self.keys.append(kwargs["Key"])
+            return {"ContentType": "text/plain; charset=utf-8", "ContentLength": 16, "ETag": '"e1"'}
+
+    tenant_id, document_id = uuid4(), uuid4()
+    client = FakeS3Client()
+    storage = S3KnowledgeStorage("private-documents", prefix="platform", client=client)
+    stored = storage.get(tenant_id, document_id)
+    metadata = storage.metadata(tenant_id, document_id)
+    expected_key = f"platform/tenants/{tenant_id.hex}/knowledge/{document_id.hex}.bin"
+    assert stored.content == b"synthetic policy"
+    assert stored.etag == '"e1"'
+    assert client.body.closed
+    assert metadata.size == 16
+    assert client.keys == [expected_key, expected_key]
+
+
+def test_s3_model_artifact_storage_is_tenant_scoped_and_round_trips():
+    class MissingObject(Exception):
+        response = {"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+
+    class FakeS3Client:
+        def __init__(self):
+            self.objects = {}
+            self.calls = []
+
+        def put_object(self, **kwargs):
+            self.calls.append(("put", kwargs))
+            self.objects[kwargs["Key"]] = kwargs["Body"]
+
+        def get_object(self, **kwargs):
+            self.calls.append(("get", kwargs))
+            return {"Body": BytesIO(self.objects[kwargs["Key"]])}
+
+        def head_object(self, **kwargs):
+            self.calls.append(("head", kwargs))
+            if kwargs["Key"] not in self.objects:
+                raise MissingObject("not found")
+            return {}
+
+        def delete_object(self, **kwargs):
+            self.calls.append(("delete", kwargs))
+            self.objects.pop(kwargs["Key"], None)
+
+    client = FakeS3Client()
+    storage = S3ModelArtifactStorage("private-artifacts", prefix="platform", client=client)
+    tenant_a, tenant_b, model_id = uuid4(), uuid4(), uuid4()
+    storage.put(tenant_a, model_id, b"trusted synthetic model bytes")
+    assert storage.exists(tenant_a, model_id)
+    assert storage.get(tenant_a, model_id) == b"trusted synthetic model bytes"
+    assert not storage.exists(tenant_b, model_id)
+    storage.put(tenant_b, model_id, b"tenant B bytes")
+    keys = [call[1]["Key"] for call in client.calls if call[0] == "put"]
+    assert keys == [
+        f"platform/tenants/{tenant_a.hex}/models/{model_id.hex}.joblib",
+        f"platform/tenants/{tenant_b.hex}/models/{model_id.hex}.joblib",
+    ]
+    assert keys[0] != keys[1]
+    assert client.calls[0][1]["ContentType"] == "application/x-joblib"
+    storage.delete(tenant_a, model_id)
+    assert not storage.exists(tenant_a, model_id)
+
+
+def test_s3_model_artifact_storage_sanitizes_access_failures():
+    class BrokenS3Client:
+        def get_object(self, **kwargs):
+            raise RuntimeError("bucket arn and credentials detail")
+
+    storage = S3ModelArtifactStorage("private-artifacts", prefix="platform", client=BrokenS3Client())
+    with pytest.raises(ArtifactStorageError, match="read failed") as error:
+        storage.get(uuid4(), uuid4())
+    assert "credentials" not in str(error.value)
 
 
 def test_purchase_intake_uses_the_canonical_type_and_rejects_tenant_input():
@@ -368,6 +558,35 @@ def test_missing_model_artifact_cannot_be_activated(
         activate_purchase_model(db_session, tenant_id, candidate.id)
 
 
+def test_model_artifact_checksum_is_rechecked_before_inference(
+    db_session,
+    monkeypatch,
+    tmp_path,
+):
+    tenant_id, user_id = create_tenant_user(db_session)
+    monkeypatch.setattr(
+        ml_service,
+        "_artifact_path",
+        lambda owner_id, model_id: tmp_path / str(owner_id) / f"{model_id.hex}.joblib",
+    )
+    candidate = train_purchase_model(db_session, tenant_id, training_examples())
+    approve_candidate(db_session, tenant_id, candidate.id, user_id)
+    activate_purchase_model(db_session, tenant_id, candidate.id)
+    request = BusinessRequest(
+        tenant_id=tenant_id,
+        submitted_by=user_id,
+        request_type="purchase_request",
+        status="submitted",
+        payload={"title": "Laptop", "description": "Synthetic", "amount": 1800, "category": "computer"},
+    )
+    db_session.add(request)
+    db_session.commit()
+    ml_service._artifact_path(tenant_id, candidate.id).write_bytes(b"modified after approval")
+    with pytest.raises(ModelArtifactUnavailable, match="checksum"):
+        predict_purchase_request(db_session, tenant_id, request.id)
+    assert db_session.scalar(select(MLPrediction.id)) is None
+
+
 def test_model_artifact_cannot_emit_an_approval_label(
     db_session,
     monkeypatch,
@@ -458,6 +677,69 @@ def test_ollama_provider_timeout_is_surfaced():
     )
     with pytest.raises(LLMProviderError):
         provider.analyze({"field": "value"})
+
+
+def test_bedrock_provider_uses_converse_without_granting_decision_authority():
+    class RuntimeClient:
+        def __init__(self):
+            self.calls = []
+
+        def converse(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"output": {"message": {"content": [{"text": '{"summary":"advisory","requires_human_review":true}'}]}}}
+
+    class ControlClient:
+        def get_foundation_model(self, **kwargs):
+            assert kwargs == {"modelIdentifier": "example-model-id"}
+            return {"modelDetails": {"modelLifecycle": {"status": "ACTIVE"}}}
+
+    runtime = RuntimeClient()
+    provider = BedrockProvider(
+        "example-model-id",
+        region="us-east-1",
+        client=runtime,
+        control_client=ControlClient(),
+    )
+    assert provider.check_status() == {"available": True, "model_available": True, "reason": None}
+    result = provider.analyze({"synthetic": "purchase request"})
+    assert '"requires_human_review":true' in result
+    call = runtime.calls[0]
+    assert call["modelId"] == "example-model-id"
+    assert call["inferenceConfig"]["temperature"] == 0
+    assert "Never approve, reject, or authorize" in call["system"][0]["text"]
+
+
+def test_bedrock_provider_status_supports_inference_profiles():
+    class ControlClient:
+        def get_foundation_model(self, **kwargs):
+            raise ValueError("not a foundation-model identifier")
+
+        def get_inference_profile(self, **kwargs):
+            assert kwargs == {"inferenceProfileIdentifier": "us.example.profile"}
+            return {"status": "ACTIVE", "models": [{"modelArn": "arn:example"}]}
+
+    provider = BedrockProvider(
+        "us.example.profile",
+        region="us-east-1",
+        client=object(),
+        control_client=ControlClient(),
+    )
+    assert provider.check_status() == {
+        "available": True,
+        "model_available": True,
+        "reason": None,
+    }
+
+
+def test_bedrock_provider_sanitizes_runtime_failures():
+    class BrokenClient:
+        def converse(self, **kwargs):
+            raise RuntimeError("secret model ARN and request data")
+
+    provider = BedrockProvider("example-model-id", client=BrokenClient())
+    with pytest.raises(LLMProviderError, match="analysis request failed") as error:
+        provider.analyze({"secret": "synthetic-only"})
+    assert "secret model ARN" not in str(error.value)
 
 
 @pytest.mark.parametrize(

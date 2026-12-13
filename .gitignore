@@ -8,6 +8,19 @@ data/platform-admin-login.txt
 models/artifacts/*
 !models/artifacts/.gitkeep
 
+# Terraform state and generated provider/build data can contain sensitive values.
+infra/terraform/.terraform/
+infra/terraform/*.tfvars
+!infra/terraform/terraform.tfvars.example
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/*.tfplan
+infra/terraform/crash.log
+infra/terraform/override.tf
+infra/terraform/override.tf.json
+infra/terraform/*_override.tf
+infra/terraform/*_override.tf.json
+
 # Python
 .venv/
 __pycache__/

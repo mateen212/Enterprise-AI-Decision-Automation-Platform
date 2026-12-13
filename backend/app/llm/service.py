@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import get_settings
 from backend.app.llm.provider import (
     AnalysisProvider,
+    BedrockProvider,
     LLMProviderError,
     OllamaProvider,
 )
@@ -66,6 +67,14 @@ class AnalysisUnavailable(RuntimeError):
 
 def create_provider() -> AnalysisProvider:
     settings = get_settings()
+    if getattr(settings, "llm_provider", "ollama") == "bedrock":
+        try:
+            return BedrockProvider(
+                settings.bedrock_model_id,
+                getattr(settings, "bedrock_region", None),
+            )
+        except (ValueError, LLMProviderError) as error:
+            raise LLMProviderError("AWS Bedrock configuration is unavailable") from error
     try:
         return OllamaProvider(
             settings.ollama_base_url,

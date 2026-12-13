@@ -126,6 +126,17 @@ input[type=checkbox] { width: auto; accent-color: var(--blue); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 15px; }
 .form-grid .full { grid-column: 1 / -1; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 17px; }
+.workflow-dialog { width: min(560px, calc(100vw - 28px)); max-width: none; max-height: min(88vh, 760px); padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--surface); box-shadow: 0 24px 80px rgb(12 28 48 / 28%); }
+.workflow-dialog::backdrop { background: rgb(14 25 42 / 56%); backdrop-filter: blur(3px); }
+.workflow-dialog-form { padding: clamp(20px, 4vw, 30px); }
+.workflow-dialog-form h2 { margin: 0 0 6px; font: 700 20px var(--display); }
+.workflow-dialog-form > p { margin-bottom: 16px; line-height: 1.55; }
+.workflow-dialog-fields { display: grid; gap: 5px; }
+.workflow-dialog-fields label { margin-top: 10px; }
+.workflow-dialog-fields .dialog-checkbox { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 4px; line-height: 1.5; }
+.workflow-dialog-fields .dialog-checkbox input { flex: 0 0 auto; margin-top: 3px; }
+.workflow-dialog-actions { justify-content: flex-end; margin-top: 20px; }
+.workflow-dialog-actions button:disabled { cursor: wait; opacity: .62; }
 button, .button { display: inline-flex; min-height: 37px; align-items: center; justify-content: center; gap: 7px; padding: 8px 13px; border: 1px solid transparent; border-radius: 8px; color: #fff; background: var(--blue); font-size: 12px; font-weight: 600; transition: background .15s, border .15s, transform .15s; }
 button:hover, .button:hover { color: #fff; background: var(--blue-dark); }
 button:active { transform: translateY(1px); }

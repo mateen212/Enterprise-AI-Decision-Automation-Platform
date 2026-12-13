@@ -28,6 +28,28 @@
     if (!response.ok) throw new Error(errorMessage(body.detail) || `Request failed (${response.status})`);
     return body;
   }
+
+  async function downloadApiFile(path, filename) {
+    const response = await fetch(path, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    });
+    if (response.status === 401) throw new Error("Session expired. Sign in again.");
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(errorMessage(body.detail) || `Download failed (${response.status})`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   const json = (value) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
   const date = (value) => value ? new Date(value).toLocaleString() : "—";
   const showNotice = (message, type = "error") => {
@@ -35,6 +57,135 @@
     notice.textContent = message;
     notice.className = `notice global-error ${type}`;
   };
+
+  function createWorkflowField(field) {
+    const id = `workflow-action-${field.name}`;
+    if (field.type === "checkbox") {
+      const label = document.createElement("label");
+      label.className = "dialog-checkbox";
+      const input = document.createElement("input");
+      input.id = id;
+      input.name = field.name;
+      input.type = "checkbox";
+      input.required = Boolean(field.required);
+      const text = document.createElement("span");
+      text.textContent = field.label;
+      label.append(input, text);
+      return label;
+    }
+
+    const wrapper = document.createElement("div");
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = field.label;
+    let control;
+    if (field.type === "textarea") {
+      control = document.createElement("textarea");
+      control.rows = field.rows || 4;
+    } else if (field.type === "select") {
+      control = document.createElement("select");
+      for (const option of field.options || []) {
+        const element = document.createElement("option");
+        element.value = option.value;
+        element.textContent = option.label;
+        control.append(element);
+      }
+    } else {
+      control = document.createElement("input");
+      control.type = field.type || "text";
+    }
+    control.id = id;
+    control.name = field.name;
+    control.required = Boolean(field.required);
+    if (field.maxLength) control.maxLength = field.maxLength;
+    if (field.minLength) control.minLength = field.minLength;
+    if (field.placeholder) control.placeholder = field.placeholder;
+    if (field.value !== undefined) control.value = field.value;
+    wrapper.append(label, control);
+    if (field.hint) {
+      const hint = document.createElement("p");
+      hint.className = "field-hint";
+      hint.textContent = field.hint;
+      wrapper.append(hint);
+    }
+    return wrapper;
+  }
+
+  function runWorkflowDialog(config, action) {
+    const dialog = $("workflow-action-dialog");
+    const form = $("workflow-action-form");
+    const fields = $("workflow-action-fields");
+    const error = $("workflow-action-error");
+    const submit = $("workflow-action-submit");
+    const cancel = $("workflow-action-cancel");
+    $("workflow-action-title").textContent = config.title;
+    $("workflow-action-description").textContent = config.description;
+    fields.replaceChildren(...config.fields.map(createWorkflowField));
+    error.textContent = "";
+    error.hidden = true;
+    submit.textContent = config.submitLabel || "Submit";
+    submit.classList.toggle("danger", Boolean(config.danger));
+    submit.disabled = false;
+    cancel.disabled = false;
+    return new Promise(resolve => {
+      let settled = false;
+      let busy = false;
+      const cleanup = () => {
+        form.removeEventListener("submit", onSubmit);
+        cancel.removeEventListener("click", onCancel);
+        dialog.removeEventListener("cancel", onDialogCancel);
+        dialog.removeEventListener("close", onDialogClose);
+      };
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (dialog.open) dialog.close();
+        resolve(value);
+      };
+      const onCancel = () => { if (!busy) dialog.close(); };
+      const onDialogCancel = event => { if (busy) event.preventDefault(); };
+      const onDialogClose = () => finish(null);
+      const onSubmit = async event => {
+        event.preventDefault();
+        const controls = [...fields.querySelectorAll("input, textarea, select")];
+        controls.forEach(control => {
+          const isCheckbox = control.type === "checkbox";
+          control.setCustomValidity(control.required && (isCheckbox ? !control.checked : !control.value.trim())
+            ? (isCheckbox ? "Confirm this action to continue." : "Enter a non-blank value.")
+            : "");
+        });
+        if (!form.reportValidity()) return;
+        const values = Object.fromEntries(new FormData(form).entries());
+        controls.forEach(control => {
+          if (control.type === "checkbox") values[control.name] = control.checked;
+          else values[control.name] = control.value.trim();
+        });
+        busy = true;
+        submit.disabled = true;
+        cancel.disabled = true;
+        submit.textContent = "Submitting…";
+        error.textContent = "";
+        error.hidden = true;
+        try {
+          finish(await action(values));
+        } catch (failure) {
+          busy = false;
+          submit.disabled = false;
+          cancel.disabled = false;
+          submit.textContent = config.submitLabel || "Submit";
+          error.textContent = failure.message || "The action failed. Review the fields and try again.";
+          error.hidden = false;
+        }
+      };
+      form.addEventListener("submit", onSubmit);
+      cancel.addEventListener("click", onCancel);
+      dialog.addEventListener("cancel", onDialogCancel);
+      dialog.addEventListener("close", onDialogClose);
+      dialog.showModal();
+      fields.querySelector("input:not([type=checkbox]), textarea, select")?.focus();
+    });
+  }
 
   async function loadRequests() {
     const query = new URLSearchParams({ limit: "50" });
@@ -73,19 +224,31 @@
       } catch (error) { showNotice(`Transaction evaluation failed: ${error.message}`); }
     });
     document.querySelectorAll("[data-financial-review]").forEach(button => button.onclick = async () => {
-      const comment = prompt("Review comment (required):"); if (!comment?.trim()) return;
-      const outcome = prompt("Enter approve or reject:", "approve");
-      if (!["approve", "reject"].includes(outcome)) return;
-      try { await api(`/api/v1/financial-transactions/${encodeURIComponent(button.dataset.financialReview)}/review`, json({ outcome, comment })); await load(); }
-      catch (error) { showNotice(`Transaction review failed: ${error.message}`); }
+      const id = button.dataset.financialReview;
+      const result = await runWorkflowDialog({
+        title: "Review financial transaction",
+        description: "Record an independent approval decision. This review does not send a payment.",
+        submitLabel: "Save review",
+        fields: [
+          { name: "outcome", label: "Decision", type: "select", required: true, options: [{ value: "approve", label: "Approve" }, { value: "reject", label: "Reject" }] },
+          { name: "comment", label: "Review comment", type: "textarea", required: true, minLength: 1, maxLength: 1000 },
+        ],
+      }, values => api(`/api/v1/financial-transactions/${encodeURIComponent(id)}/review`, json({ outcome: values.outcome, comment: values.comment })));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice(`Transaction review recorded: ${result.outcome || "complete"}.`, "success");
     });
     document.querySelectorAll("[data-financial-execute]").forEach(button => button.onclick = async () => {
-      if (!confirm("This records a mock transaction only. No payment will be sent. Continue?")) return;
-      try {
-        const result = await api(`/api/v1/financial-transactions/${encodeURIComponent(button.dataset.financialExecute)}/execute-mock`, { method: "POST" });
-        await load(); await loadRequestDetail(button.dataset.financialExecute);
-        showNotice(`Mock transaction ${result.action_status}. No external payment was sent.`, "success");
-      } catch (error) { showNotice(`Mock transaction failed: ${error.message}`); }
+      const id = button.dataset.financialExecute;
+      const result = await runWorkflowDialog({
+        title: "Execute mock transaction",
+        description: "This records a mock transaction only. No payment will be sent.",
+        submitLabel: "Record mock action",
+        fields: [{ name: "acknowledge_mock", label: "I understand this action is mock-only and has no external payment effect.", type: "checkbox", required: true }],
+      }, () => api(`/api/v1/financial-transactions/${encodeURIComponent(id)}/execute-mock`, { method: "POST" }));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice(`Mock transaction ${result.action_status}. No external payment was sent.`, "success");
     });
     document.querySelectorAll("[data-domain-process]").forEach(button => button.onclick = async () => {
       const type = button.dataset.type; const id = button.dataset.domainProcess;
@@ -93,34 +256,73 @@
       catch (error) { showNotice(`Evaluation failed: ${error.message}`); }
     });
     document.querySelectorAll("[data-domain-review]").forEach(button => button.onclick = async () => {
-      const comment = prompt("Review comment (required):"); if (!comment?.trim()) return;
-      const outcome = prompt("Enter approve, reject, or request_information:", "approve"); if (!["approve", "reject", "request_information"].includes(outcome)) return;
-      try { await api(`/api/v1/domain-workflows/${button.dataset.type}/${encodeURIComponent(button.dataset.domainReview)}/review`, json({ outcome, comment })); await load(); await loadRequestDetail(button.dataset.domainReview); }
-      catch (error) { showNotice(`Review failed: ${error.message}`); }
+      const id = button.dataset.domainReview;
+      const result = await runWorkflowDialog({
+        title: `Review ${button.dataset.type.replaceAll("_", " ")}`,
+        description: "Choose the permitted review outcome and leave a short explanation.",
+        submitLabel: "Save review",
+        fields: [
+          { name: "outcome", label: "Decision", type: "select", required: true, options: [{ value: "approve", label: "Approve" }, { value: "reject", label: "Reject" }, { value: "request_information", label: "Request more information" }] },
+          { name: "comment", label: "Review comment", type: "textarea", required: true, minLength: 1, maxLength: 1000 },
+        ],
+      }, values => api(`/api/v1/domain-workflows/${button.dataset.type}/${encodeURIComponent(id)}/review`, json({ outcome: values.outcome, comment: values.comment })));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice(`Review recorded: ${result.outcome || "complete"}.`, "success");
     });
     document.querySelectorAll("[data-domain-execute]").forEach(button => button.onclick = async () => {
-      if (!confirm("This records a mock result only; it does not contact HR, accounting, or incident systems.")) return;
-      try { const result = await api(`/api/v1/domain-workflows/${button.dataset.type}/${encodeURIComponent(button.dataset.domainExecute)}/execute-mock`, { method: "POST" }); await load(); await loadRequestDetail(button.dataset.domainExecute); showNotice(`Mock action ${result.status}. No external system was contacted.`, "success"); }
-      catch (error) { showNotice(`Mock action failed: ${error.message}`); }
+      const id = button.dataset.domainExecute;
+      const result = await runWorkflowDialog({
+        title: "Execute mock action",
+        description: "This records a mock result only. It does not contact HR, accounting, or incident systems.",
+        submitLabel: "Record mock action",
+        fields: [{ name: "acknowledge_mock", label: "I understand this action does not contact an external system.", type: "checkbox", required: true }],
+      }, () => api(`/api/v1/domain-workflows/${button.dataset.type}/${encodeURIComponent(id)}/execute-mock`, { method: "POST" }));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice(`Mock action ${result.status}. No external system was contacted.`, "success");
     });
     document.querySelectorAll("[data-invoice-information]").forEach(button => button.onclick = async () => {
-      const purchase_order = prompt("Enter the requested purchase-order reference:"); if (!purchase_order?.trim()) return;
-      try { await api(`/api/v1/domain-workflows/vendor_invoice/${encodeURIComponent(button.dataset.invoiceInformation)}/information`, json({ purchase_order })); await load(); await loadRequestDetail(button.dataset.invoiceInformation); showNotice("Information recorded. The invoice returned to submitted for reevaluation.", "success"); }
-      catch (error) { showNotice(`Could not update invoice: ${error.message}`); }
+      const id = button.dataset.invoiceInformation;
+      const result = await runWorkflowDialog({
+        title: "Add invoice purchase-order reference",
+        description: "Enter the reference requested by the reviewer. Adding it does not independently verify the purchase order.",
+        submitLabel: "Submit reference",
+        fields: [{ name: "purchase_order", label: "Purchase-order reference", type: "text", required: true, maxLength: 300 }],
+      }, values => api(`/api/v1/domain-workflows/vendor_invoice/${encodeURIComponent(id)}/information`, json({ purchase_order: values.purchase_order })));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice("Information recorded. The invoice returned to submitted for reevaluation.", "success");
     });
     document.querySelectorAll("[data-complaint-review]").forEach(button => button.onclick = async () => {
-      const comment = prompt("Review comment (required):"); if (!comment?.trim()) return;
-      const outcome = prompt("Enter approve, reject, or request_information:", "approve");
-      if (!["approve", "reject", "request_information"].includes(outcome)) return;
-      try { await api(`/api/v1/complaints/${encodeURIComponent(button.dataset.complaintReview)}/review`, json({ outcome, comment })); await load(); }
-      catch (error) { $("error").textContent = error.message; }
+      const id = button.dataset.complaintReview;
+      const result = await runWorkflowDialog({
+        title: "Review customer complaint",
+        description: "Select an outcome allowed by the evaluated policy and explain the review.",
+        submitLabel: "Save review",
+        fields: [
+          { name: "outcome", label: "Decision", type: "select", required: true, options: [{ value: "approve", label: "Approve for permitted resolution" }, { value: "reject", label: "Reject" }, { value: "request_information", label: "Request more information" }] },
+          { name: "comment", label: "Review comment", type: "textarea", required: true, minLength: 1, maxLength: 1000 },
+        ],
+      }, values => api(`/api/v1/complaints/${encodeURIComponent(id)}/review`, json({ outcome: values.outcome, comment: values.comment })));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice(`Complaint review recorded: ${result.outcome || "complete"}.`, "success");
     });
     document.querySelectorAll("[data-complaint-resolve]").forEach(button => button.onclick = async () => {
-      const comment = prompt("Resolution note (required):"); if (!comment?.trim()) return;
-      const action = prompt("Enter close_with_response or escalate:", "close_with_response");
-      if (!["close_with_response", "escalate"].includes(action)) return;
-      try { await api(`/api/v1/complaints/${encodeURIComponent(button.dataset.complaintResolve)}/resolve`, json({ action, comment })); await load(); }
-      catch (error) { $("error").textContent = error.message; }
+      const id = button.dataset.complaintResolve;
+      const result = await runWorkflowDialog({
+        title: "Resolve or escalate complaint",
+        description: "The available actions are limited by the active policy evaluation. Record a clear response or escalation note.",
+        submitLabel: "Submit outcome",
+        fields: [
+          { name: "action", label: "Action", type: "select", required: true, options: [{ value: "close_with_response", label: "Close with response" }, { value: "escalate", label: "Escalate for priority review" }] },
+          { name: "comment", label: "Resolution note", type: "textarea", required: true, minLength: 1, maxLength: 1000 },
+        ],
+      }, values => api(`/api/v1/complaints/${encodeURIComponent(id)}/resolve`, json({ action: values.action, comment: values.comment })));
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice(`Complaint outcome recorded: ${result.status || "complete"}.`, "success");
     });
     document.querySelectorAll("[data-start-workflow]").forEach(button => button.onclick = async () => {
       try { await api(`/api/v1/workflows/purchase-requests/${encodeURIComponent(button.dataset.startWorkflow)}`, json({})); await load(); }
@@ -131,16 +333,22 @@
       catch (error) { $("error").textContent = error.message; }
     });
     document.querySelectorAll("[data-automation]").forEach(button => button.onclick = async () => {
-      if (!confirm("Execute the mock purchase-order action?")) return;
-      try {
-        const detail = await api(`/api/v1/dashboard/requests/${encodeURIComponent(button.dataset.automation)}`);
+      const id = button.dataset.automation;
+      const result = await runWorkflowDialog({
+        title: "Create mock purchase order",
+        description: "This records the mock purchase-order action only. No ERP or purchasing system will be contacted.",
+        submitLabel: "Record mock PO",
+        fields: [{ name: "acknowledge_mock", label: "I understand that no external purchase order will be created.", type: "checkbox", required: true }],
+      }, async () => {
+        const detail = await api(`/api/v1/dashboard/requests/${encodeURIComponent(id)}`);
         const decision = detail.decisions.find(item => item.authorization_status === "authoritative") || detail.decisions[0];
         const workflow = detail.workflows[0];
         if (!decision || !workflow) throw new Error("Authorized decision and workflow evidence are required before execution.");
-        await api(`/api/v1/automation/purchase-orders/${encodeURIComponent(button.dataset.automation)}`, json({ decision_id: decision.id, workflow_run_id: workflow.id }));
-        await load();
-      }
-      catch (error) { $("error").textContent = error.message; }
+        return api(`/api/v1/automation/purchase-orders/${encodeURIComponent(id)}`, json({ decision_id: decision.id, workflow_run_id: workflow.id }));
+      });
+      if (result === null) return;
+      await load(); await loadRequestDetail(id);
+      showNotice("Mock purchase order recorded. No external order was created.", "success");
     });
   }
 
@@ -297,7 +505,7 @@
     renderDomainPolicies(employeePolicies, "employee-policies-list", "employee_request");
     renderDomainPolicies(invoicePolicies, "invoice-policies-list", "vendor_invoice");
     renderDomainPolicies(operationsPolicies, "operations-policies-list", "operational_issue");
-    $("documents-list").innerHTML = documents.map(d => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(d.title)}</div><div class="list-row-meta">Version ${esc(d.version)} · <span class="status ${esc(d.status)}">${esc(d.status)}</span></div></div><button class="danger" data-document-delete="${esc(d.id)}">Delete</button></div>`).join("") || `<div class="empty-state"><strong>No knowledge documents</strong>Upload a TXT or text PDF document to begin processing.</div>`;
+    $("documents-list").innerHTML = documents.map(d => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(d.title)}</div><div class="list-row-meta">Version ${esc(d.version)} · <span class="status ${esc(d.status)}">${esc(d.status)}</span></div></div><div class="inline-actions">${d.status === "indexed" ? `<button class="secondary" data-document-download="${esc(d.id)}">Download</button>` : ""}<button class="danger" data-document-delete="${esc(d.id)}">Delete</button></div></div>`).join("") || `<div class="empty-state"><strong>No knowledge documents</strong>Upload a TXT or text PDF document to begin processing.</div>`;
     $("integrations-list").innerHTML = integrations.map(i => `<div class="list-row"><div class="list-row-main"><div class="list-row-title">${esc(i.name)}</div><div class="list-row-meta"><span class="status ${esc(i.status)}">${esc(i.status)}</span> · PostgreSQL configuration</div></div><div class="inline-actions"><button class="secondary" data-integration-test="${esc(i.id)}">Test</button><button class="secondary" data-integration-preview="${esc(i.id)}">Preview</button></div></div>`).join("") || `<div class="empty-state"><strong>No integration configurations</strong>Credentials are resolved server-side by secret reference.</div>`;
     document.querySelectorAll("[data-save-roles]").forEach(button => button.onclick = async () => {
       const select = document.querySelector(`[data-roles="${CSS.escape(button.dataset.saveRoles)}"]`);
@@ -328,6 +536,18 @@
       if (!confirm("Delete this document and its indexed chunks?")) return;
       try { await api(`/api/v1/knowledge/documents/${button.dataset.documentDelete}`, { method: "DELETE" }); await loadAdmin(); }
       catch (error) { $("error").textContent = error.message; }
+    });
+    document.querySelectorAll("[data-document-download]").forEach(button => button.onclick = async () => {
+      const id = button.dataset.documentDownload;
+      button.disabled = true;
+      try {
+        await downloadApiFile(`/api/v1/knowledge/documents/${encodeURIComponent(id)}/content`, `knowledge-${id}.bin`);
+        showNotice("Document download started.", "success");
+      } catch (error) {
+        showNotice(`Document download failed: ${error.message}`);
+      } finally {
+        button.disabled = false;
+      }
     });
     document.querySelectorAll("[data-integration-test]").forEach(button => button.onclick = async () => {
       try { const result = await api(`/api/v1/integrations/${button.dataset.integrationTest}/test`, { method: "POST" }); alert(`Connection test: ${JSON.stringify(result).slice(0, 500)}`); }
@@ -373,8 +593,17 @@
         : row.assigned_to && row.assigned_to !== profile.id ? "Assigned to another approver" : "Read only";
       $("approvals").innerHTML = approvals.length ? `<div class="table-scroll"><table><thead><tr><th>Request</th><th>Approval</th><th>Due</th><th>Assignment and action</th></tr></thead><tbody>${approvals.map(row => `<tr><td><button class="secondary" data-request="${esc(row.request_id)}">${esc(row.request_id.slice(0,8))}</button></td><td>${esc(row.status)}</td><td>${esc(date(row.due_date))}</td><td>${assignmentControl(row)}${resolveControl(row)}</td></tr>`).join("")}</tbody></table></div>` : "No pending approvals";
       document.querySelectorAll("[data-approval]").forEach(button => button.addEventListener("click", async () => {
-        try { await api(`/api/v1/approvals/${button.dataset.approval}/resolve`, json({ outcome: button.dataset.outcome })); await load(); }
-        catch (error) { $("error").textContent = error.message; }
+        const outcome = button.dataset.outcome;
+        const result = await runWorkflowDialog({
+          title: outcome === "approved" ? "Approve request" : "Reject request",
+          description: "Record your human approval decision and comment. An approved action still has its own authorization check.",
+          submitLabel: outcome === "approved" ? "Record approval" : "Record rejection",
+          danger: outcome === "rejected",
+          fields: [{ name: "comments", label: "Decision comment", type: "textarea", required: true, minLength: 1, maxLength: 2000 }],
+        }, values => api(`/api/v1/approvals/${encodeURIComponent(button.dataset.approval)}/resolve`, json({ outcome, comments: values.comments })));
+        if (result === null) return;
+        await load();
+        showNotice(`Approval ${outcome} recorded.`, "success");
       }));
       document.querySelectorAll("[data-assign-approval]").forEach(button => button.addEventListener("click", async () => {
         const select = document.querySelector(`[data-approval-assignee="${CSS.escape(button.dataset.assignApproval)}"]`);

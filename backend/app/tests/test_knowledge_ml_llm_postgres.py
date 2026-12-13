@@ -213,6 +213,74 @@ def test_postgres_vector_search_is_tenant_scoped(postgres_context, monkeypatch):
         assert {item["title"] for item in results} == {"Tenant A policy"}
 
 
+def test_postgres_rag_uses_real_local_embeddings_and_tenant_filter(postgres_context):
+    """Exercise the real cached encoder and pgvector cosine search together."""
+    session_factory, cleanup_ids = postgres_context
+    tenant_a, _ = create_tenant_user(session_factory, cleanup_ids, "RAG A")
+    tenant_b, _ = create_tenant_user(session_factory, cleanup_ids, "RAG B")
+    own_text = (
+        "Procurement policy requires independent manager approval for purchases "
+        "above the approved department threshold."
+    )
+    foreign_text = (
+        "Confidential tenant B policy: payroll changes require a private review."
+    )
+    own_vector, foreign_vector = knowledge_service.embed_texts(
+        [own_text, foreign_text]
+    )
+    with session_factory() as db:
+        own_document = KnowledgeDocument(
+            tenant_id=tenant_a,
+            title="Tenant A procurement policy",
+            version="v1",
+            status="indexed",
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+        )
+        foreign_document = KnowledgeDocument(
+            tenant_id=tenant_b,
+            title="Tenant B private policy",
+            version="v1",
+            status="indexed",
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+        )
+        db.add_all([own_document, foreign_document])
+        db.flush()
+        db.add_all(
+            [
+                KnowledgeChunk(
+                    tenant_id=tenant_a,
+                    document_id=own_document.id,
+                    chunk_reference=f"{own_document.id.hex}:0",
+                    chunk_index=0,
+                    content_hash="a" * 64,
+                    content=own_text,
+                    embedding=own_vector,
+                ),
+                KnowledgeChunk(
+                    tenant_id=tenant_b,
+                    document_id=foreign_document.id,
+                    chunk_reference=f"{foreign_document.id.hex}:0",
+                    chunk_index=0,
+                    content_hash="b" * 64,
+                    content=foreign_text,
+                    embedding=foreign_vector,
+                ),
+            ]
+        )
+        db.commit()
+        results = knowledge_service.retrieve_chunks(
+            db,
+            tenant_a,
+            "manager approval procurement purchase threshold",
+            limit=5,
+        )
+
+    assert results
+    assert all(row["document_id"] == own_document.id for row in results)
+    assert results[0]["title"] == "Tenant A procurement policy"
+    assert results[0]["similarity"] > 0.5
+
+
 def test_postgres_document_ingestion_persists_parent_before_chunks(
     postgres_context,
     monkeypatch,

@@ -1,16 +1,26 @@
 # AWS Production Readiness Gaps
 
-**Review date:** 2026-12-11  
-**Deployment status:** proposed only; no AWS resources were created or contacted.
+**Review date:** 2026-12-13 (Asia/Karachi)
+**Deployment status:** not deployed; no AWS account/API/resource was accessed.
 
-The repository's AWS architecture is a design proposal, not deployment evidence. Before implementation, the service owner and security/operations owners need to decide and validate the following against workload and data-residency requirements:
+## Local preparation now present
 
-- **Compute/network:** ECS/Fargate task sizing, private subnets, ingress path, egress allowlists, service discovery, health checks, and deployment/rollback strategy.
-- **Database:** RDS PostgreSQL version and pgvector compatibility, private connectivity, TLS, migration job/role, connection pooling, tenant isolation/RLS decision, backup retention, point-in-time recovery, and tested RPO/RTO.
-- **Files/models:** replace local filesystem persistence with tenant-scoped S3 access; define encryption keys, lifecycle, versioning, backup/restore, malware/content validation, and artifact provenance.
-- **Secrets/identity:** Secrets Manager rotation and IAM task roles; decide identity-provider integration, account recovery, token lifecycle, and authorization provisioning.
-- **Observability:** CloudWatch logs/metrics/alarms, retention/redaction, database/provider health, request latency/error budgets, automation unknown/failure alerts, and incident ownership.
-- **External model/provider traffic:** approve provider, data processing terms, network egress, residency, timeout/retry limits, and fallback behavior. No LLM or ERP provider is integrated as an AWS service in this repository.
-- **Operations/cost:** workload assumptions, scaling thresholds, environment separation, support coverage, recovery exercise, cost budgets, and deployment approvals. No cost estimate is made because sizing/traffic assumptions are absent.
+- Formatted but unapplied Terraform exists at `infra/terraform/` for a cost-constrained ECS/Fargate + RDS PostgreSQL + S3 demonstration stack.
+- S3 adapters for knowledge documents and ML model artifacts are implemented and fake-client tested.
+- A Bedrock Converse provider adapter is implemented and tested with mocks.
+- Deployment, migration/role provisioning, first-admin bootstrap, monitoring, cost, and production verification instructions exist in `docs/deployment/` and `docs/operations/`.
+- A fresh disposable PostgreSQL + pgvector migration and test run passed. This is local test evidence, not AWS compatibility or deployment evidence.
 
-Current application constraints that carry into AWS include absent PostgreSQL RLS, local file/model storage, in-process metrics, incomplete external-action reconciliation, mock-only purchase-order execution, and no demonstrated production backup/restore. The production container build is a local artifact check only; it does not prove AWS compatibility or readiness.
+## Open release gates
+
+- **Terraform:** no provider initialization, `validate`, plan, peer review, or apply. The AWS provider was not downloaded. Inspect account/region, provider versions, resource policies, networking, task role separation, and cost in a reviewed plan before provisioning.
+- **Network:** the demo avoids NAT by placing Fargate tasks in public subnets with public IPv4; ingress to port 8000 is restricted to the ALB and RDS is private. This is a cost trade-off, not a production network recommendation. There is no WAF, dedicated private app egress path, or explicit egress allowlist.
+- **Database transport:** current task configuration uses `sslmode=require`, which encrypts transport without validating the database server identity. Use `verify-full` with the maintained RDS CA bundle before customer data.
+- **Tenant isolation:** PostgreSQL RLS is absent. Application authorization and tenant predicates need an independent review and adversarial two-tenant acceptance; decide whether to add RLS or document an approved compensating-control exception.
+- **Object storage:** no live IAM/S3 authorization, version recovery, retention, restore, or malware scanning was tested. Fake-client tests do not prove task-role policies or AWS behavior.
+- **AI:** Ollama was unreachable in the latest local status check. Bedrock is not configured or live-invoked; account access, region/model/profile, data terms, quota, structured output, latency and cost remain unchecked.
+- **Operations:** no cloud backup/restore rehearsal, RPO/RTO, alarm delivery, incident response exercise, image scan, load/security test, rollback rehearsal, production identity provider, or secret rotation test.
+- **Cost:** the `us-east-1` screening estimate is roughly USD 80–120/month under explicit assumptions, before inference and variable charges. The budget is alerts only, not a cap. Obtain an account/region-specific calculator estimate.
+- **Application:** browser acceptance after the newest controls is pending sign-in. Real integrations remain mock-only. No production-readiness claim follows from passing tests.
+
+See [`AWS_DEPLOYMENT_REPORT.md`](AWS_DEPLOYMENT_REPORT.md), [`../deployment/AWS_DEPLOYMENT_GUIDE.md`](../deployment/AWS_DEPLOYMENT_GUIDE.md), and [`../deployment/COST_ESTIMATION.md`](../deployment/COST_ESTIMATION.md) for the current preparation evidence and operator steps.

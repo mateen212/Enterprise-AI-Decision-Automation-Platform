@@ -333,6 +333,45 @@ def test_generated_secret_is_accepted_in_production():
     assert all(character in "0123456789abcdef" for character in secret)
 
 
+def test_database_fields_build_a_quoted_tls_url_without_repr_leaking_password(monkeypatch):
+    for key in (
+        "DATABASE_URL", "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME",
+        "DATABASE_USERNAME", "DATABASE_PASSWORD", "DATABASE_SSLMODE",
+        "DATABASE_SSLROOTCERT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    password = "unit:test@secret/path"
+    settings = Settings(
+        _env_file=None,
+        DATABASE_HOST="db.example.internal",
+        DATABASE_PORT=5432,
+        DATABASE_NAME="enterprise_ai",
+        DATABASE_USERNAME="platform_app",
+        DATABASE_PASSWORD=password,
+        DATABASE_SSLMODE="verify-full",
+        JWT_SECRET_KEY=generate_jwt_secret(),
+        environment="production",
+    )
+    assert settings.database_url.startswith("postgresql+psycopg://platform_app:")
+    assert "unit%3Atest%40secret%2Fpath" in settings.database_url
+    assert "sslmode=verify-full" in settings.database_url
+    assert password not in repr(settings)
+
+
+def test_database_fields_are_required_when_database_url_is_absent(monkeypatch):
+    for key in (
+        "DATABASE_URL", "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME",
+        "DATABASE_USERNAME", "DATABASE_PASSWORD",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(ValueError, match="DATABASE_HOST"):
+        Settings(
+            _env_file=None,
+            JWT_SECRET_KEY=generate_jwt_secret(),
+            environment="production",
+        )
+
+
 def test_short_platform_bootstrap_token_disables_only_local_bootstrap():
     settings = Settings(
         _env_file=None,

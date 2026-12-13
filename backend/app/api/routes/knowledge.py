@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -15,7 +16,11 @@ from backend.app.knowledge.service import (
     ingest_document,
     retrieve_chunks,
 )
-from backend.app.knowledge.storage import create_knowledge_storage
+from backend.app.knowledge.storage import (
+    KnowledgeObjectNotFound,
+    KnowledgeStorageUnavailable,
+    create_knowledge_storage,
+)
 from backend.app.models import KnowledgeChunk, KnowledgeDocument, User
 
 
@@ -107,6 +112,42 @@ def get_document(
     if document is None:
         raise HTTPException(status_code=404, detail="Knowledge document not found")
     return _document_response(document)
+
+
+@router.get("/documents/{document_id}/content")
+def download_document(
+    document_id: UUID,
+    current_user: User = Depends(require_roles("admin")),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    document = db.scalar(
+        select(KnowledgeDocument).where(
+            KnowledgeDocument.tenant_id == tenant_id,
+            KnowledgeDocument.id == document_id,
+        )
+    )
+    if document is None or document.status != "indexed":
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+    try:
+        stored = _storage().get(tenant_id, document.id)
+    except KnowledgeObjectNotFound as error:
+        raise HTTPException(status_code=404, detail="Knowledge document content not found") from error
+    except KnowledgeStorageUnavailable as error:
+        raise HTTPException(status_code=503, detail="Knowledge document content is unavailable") from error
+    content_type = stored.content_type
+    if content_type not in {"application/pdf", "text/plain; charset=utf-8"}:
+        raise HTTPException(status_code=415, detail="Stored document type is not supported")
+    extension = "pdf" if content_type == "application/pdf" else "txt"
+    return Response(
+        content=stored.content,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="knowledge-{document.id.hex}.{extension}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.delete("/documents/{document_id}")

@@ -232,6 +232,18 @@
       </div>
     </div>
   </section>
+  <dialog id="workflow-action-dialog" class="workflow-dialog" aria-labelledby="workflow-action-title" aria-describedby="workflow-action-description">
+    <form id="workflow-action-form" class="workflow-dialog-form">
+      <h2 id="workflow-action-title">Review request</h2>
+      <p id="workflow-action-description" class="muted"></p>
+      <div id="workflow-action-fields" class="workflow-dialog-fields"></div>
+      <div id="workflow-action-error" class="notice error" role="alert" aria-live="assertive" hidden></div>
+      <div class="form-actions workflow-dialog-actions">
+        <button id="workflow-action-cancel" class="secondary" type="button">Cancel</button>
+        <button id="workflow-action-submit" type="submit">Submit</button>
+      </div>
+    </form>
+  </dialog>
   <script>
     const sidebarTabs = [...document.querySelectorAll('.sidebar [data-view-tab]')];
     const viewPanels = [...document.querySelectorAll('[data-view-panel]')];
@@ -257,6 +269,6 @@
     document.querySelectorAll('[data-menu-toggle]').forEach(button => button.addEventListener('click', () => { const open = document.body.classList.toggle('sidebar-open'); button.setAttribute('aria-expanded', String(open)); }));
     document.querySelectorAll('[data-menu-close]').forEach(button => button.addEventListener('click', () => { document.body.classList.remove('sidebar-open'); document.querySelector('[data-menu-toggle]')?.setAttribute('aria-expanded', 'false'); }));
   </script>
-  <script src="/dashboard/app.js?v=20261213-approval-queue-fix" defer></script>
+  <script src="/dashboard/app.js?v=20261213-final-acceptance-v1" defer></script>
 </body>
 </html>

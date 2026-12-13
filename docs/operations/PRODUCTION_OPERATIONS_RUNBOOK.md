@@ -1,12 +1,12 @@
 # Production Operations Runbook — Draft for Deployment Design
 
-**Status:** not deployable as written; production infrastructure and integrations are not configured.
+**Status:** operations design. Terraform source exists locally but is unvalidated against an account and unapplied; production infrastructure and integrations are not configured.
 
 ## Before a deployment
 
 - Select and approve account, region, domain, identity provider, data residency, availability target, RPO/RTO, retention, budget, and egress policy.
 - Build and scan an immutable production image. Supply secrets through a secret manager and use a least-privilege runtime role.
-- Provision private PostgreSQL/pgvector, encrypted durable document storage, TLS ingress, logging, monitoring, alerting, backup retention, and restore procedures through reviewed IaC.
+- Review and manually provision the candidate stack in [`docs/deployment/AWS_DEPLOYMENT_GUIDE.md`](../deployment/AWS_DEPLOYMENT_GUIDE.md). The current cost-constrained example uses public Fargate task subnets (app ingress only from ALB), private single-AZ RDS, private versioned S3, HTTPS ingress, CloudWatch/SNS and budget alerts.
 - Back up and restore-test the database and document store. Run schema migrations as an explicit one-off deployment operation, not at every API startup.
 - Verify operator bootstrap, tenant onboarding, suspension behavior, and cross-tenant object authorization in a staging environment.
 
@@ -20,4 +20,4 @@
 
 ## Current operational gaps
 
-No cloud resources, IaC, production identity provider, S3 adapter, external purchase-order provider, durable centralized metrics, alert configuration, approved RPO/RTO, or cloud restore rehearsal exists. The local Compose API port is published on all host interfaces; do not expose this development Compose configuration as production ingress.
+No cloud resources have been provisioned, no AWS runtime has been tested, and no restore rehearsal or approved RPO/RTO exists. The S3 adapter is implemented and fake-client tested only. The current DB setting uses TLS `require` without certificate/hostname verification; use `verify-full` with a maintained RDS CA bundle before real customer data. PostgreSQL RLS, WAF, broad error/latency alarms, rate limits, external integrations and tested incident response remain gates. The local Compose API port is published on all host interfaces; do not expose this development Compose configuration as production ingress.

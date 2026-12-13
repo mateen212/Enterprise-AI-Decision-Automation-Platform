@@ -458,6 +458,24 @@ def test_dashboard_hands_off_all_manual_workflows_and_lists_assigned_approvals()
     assert "no automated workflow is configured" not in script
 
 
+def test_dashboard_workflow_actions_use_accessible_dialogs_instead_of_native_prompts():
+    client = TestClient(app)
+    html = client.get("/dashboard/").text
+    script = client.get("/dashboard/app.js").text
+
+    assert '<dialog id="workflow-action-dialog"' in html
+    assert 'aria-labelledby="workflow-action-title"' in html
+    assert "function runWorkflowDialog(config, action)" in script
+    assert "form.reportValidity()" in script
+    assert 'submit.textContent = "Submitting…"' in script
+    assert 'role="alert" aria-live="assertive"' in html
+    assert 'prompt("Review comment (required):")' not in script
+    assert 'prompt("Resolution note (required):")' not in script
+    assert 'prompt("Enter the requested purchase-order reference:")' not in script
+    assert 'confirm("Execute the mock purchase-order action?")' not in script
+    assert 'json({ outcome, comments: values.comments })' in script
+
+
 def test_owner_cannot_review_or_resolve_and_cross_tenant_is_hidden(complaint_db, monkeypatch):
     db, tenant, other_tenant, owner, evaluator, _, _, outsider, request = complaint_db
     monkeypatch.setattr(complaint_service, "retrieve_chunks", lambda *args, **kwargs: [])

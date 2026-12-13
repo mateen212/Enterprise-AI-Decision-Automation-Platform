@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
+from backend.app.core.config import get_settings
 from backend.app.identity.authorization import get_accessible_request
 from backend.app.identity.dependencies import get_current_tenant_id, get_current_user
 from backend.app.llm.service import (
@@ -46,9 +47,16 @@ def provider_status(
         provider = create_provider()
         status = provider.check_status()
     except (LLMProviderError, AttributeError):
+        configured = get_settings()
+        provider_name = getattr(configured, "llm_provider", "ollama")
+        model_name = (
+            getattr(configured, "bedrock_model_id", None)
+            if provider_name == "bedrock"
+            else "configured local model"
+        ) or "configured model"
         return {
-            "provider": "ollama",
-            "model": "configured local model",
+            "provider": provider_name,
+            "model": model_name,
             "available": False,
             "model_available": False,
             "reason": "local_provider_configuration_invalid",

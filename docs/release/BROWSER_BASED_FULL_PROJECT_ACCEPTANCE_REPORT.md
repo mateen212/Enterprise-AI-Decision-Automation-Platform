@@ -458,3 +458,47 @@ Result: **235 passed, 41 skipped, 3 warnings in 113.25s; exit code 0.** The warn
 - `docs/release/IMPLEMENTATION_GAP_ANALYSIS.md` and `docs/learning/PROJECT_LEARNING_GUIDE.md` — see final current-state updates.
 
 **Verdict: PARTIAL / controlled demonstration only.** All six workflow categories were submitted and shown in the dashboard. The purchase request completed a real UI approval and mock action; the other workflow policy/review/mock-action stages were verified through the isolated API and dashboard history. LLM and complaint RAG are blocked by unavailable local dependencies, and the PostgreSQL-specific pytest suite remains unrun. This is not production readiness.
+
+## 14. Final implementation continuation — 2026-12-13
+
+This addendum supersedes earlier AWS, S3-storage, Bedrock-adapter, and pytest statements above only where explicitly stated. The earlier synthetic browser journeys remain historical evidence and do not verify the latest frontend dialog changes.
+
+### Latest browser state and result
+
+- The existing local Chromium dashboard was found at `http://127.0.0.1:18081/dashboard/` and was **signed out** when this continuation resumed. No account password, bootstrap token, `.env` value, or browser token was inspected or recovered.
+- The frontend now uses an accessible `<dialog>` flow for applicable workflow review, resolution, escalation, information requests, invoice PO-reference entry, and mock-action confirmation. Source-level dashboard regression tests pass, but those new post-login controls have **not** been verified by clicking them in the current browser session.
+- No new tenant, user, request, policy, CSV import, workflow action, or browser-side write was made in this continuation. Existing 2026-12-12 synthetic UI/API evidence above is not restated as new evidence.
+- To complete browser acceptance, sign in privately in the browser takeover, then exercise the updated controls against the already-running isolated acceptance API/database. Do not send credentials in chat.
+
+### Current API / PostgreSQL evidence
+
+- A newly created disposable PostgreSQL 17 + pgvector database (internal Docker network, tmpfs data directory, no published port or persistent volume) was migrated from empty through `d2471c9e83aa`. Read-only verification returned revision `d2471c9e83aa` and pgvector `1.0.0`.
+- Full suite command run inside the disposable test runner:
+
+```text
+python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests
+```
+
+The runner set a non-empty `M3_TEST_DATABASE_URL` pointing only to the disposable internal database. **Result: 289 passed, 0 skipped, 4 warnings in 59.65s; exit code 0.** Three warnings are PyO3 extension-type deprecations (`Backend`, `BuildLayout`, `DigestAlgorithm`); one is Starlette's deprecated `HTTP_422_UNPROCESSABLE_ENTITY` status constant. The full suite includes both isolated unit/service tests and PostgreSQL integration cases; the count does not mean every test function ran against PostgreSQL.
+
+- Dedicated real retrieval command:
+
+```text
+python -m pytest -q -p no:cacheprovider -c /app/pytest.ini /app/backend/app/tests/test_knowledge_ml_llm_postgres.py::test_postgres_rag_uses_real_local_embeddings_and_tenant_filter
+```
+
+Result: **1 passed, 3 warnings in 15.52s; exit code 0.** It used already-cached `sentence-transformers/all-MiniLM-L6-v2`, offline mode, actual 384-dimensional embedding generation, disposable pgvector storage, and tenant-filtered retrieval. No model was downloaded.
+
+- Focused source/SQLite suite previously run in the same continuation: **86 passed, 4 skipped, 3 warnings in 13.86s; exit code 0.** The four skips were PostgreSQL-only tests in that run because its database URL was deliberately empty. This is superseded by the non-skipped PostgreSQL-configured full run above.
+- Ollama health at `127.0.0.1:11434` was unreachable. No LLM response was generated or fabricated. Bedrock provider tests use mocks; no live Bedrock call was made.
+- S3 adapters were tested with fake Boto3 clients only. No AWS credential, AWS account, S3 object, Terraform plan/apply, deployment, or paid inference call was used.
+
+### Local validation
+
+- `git diff --check`, `node --check frontend/app.js`, `bash -n` for the two AWS scripts, `terraform fmt -check -recursive infra/terraform`, production Compose configuration parsing, Python source compilation, and representative Terraform policy-template JSON substitutions passed after corrections.
+- Terraform `init`, provider-backed `validate`, and `plan` were not run because the provider is not available locally; no provider download was attempted. Docker production image build was not run in this continuation.
+
+### Safety and current limitations
+
+- The persistent development database and its volume were not queried or modified by this continuation. The persistent containers and prior acceptance stack were left running. The separately created disposable PostgreSQL test container/network were removed after the test run; no existing volumes were removed.
+- PostgreSQL RLS, full post-change browser acceptance, live LLM/S3/AWS behavior, backup/restore and deployment rollback, provider-backed Terraform review, and production security/operations remain unverified. This report does not claim production readiness.

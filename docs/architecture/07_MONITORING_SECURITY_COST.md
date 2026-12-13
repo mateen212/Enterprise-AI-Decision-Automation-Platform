@@ -14,7 +14,7 @@ Use TLS, short-lived credentials, least-privilege IAM/database access, secret ro
 
 ## Cost model
 
-Cost depends on region, traffic, availability, retention, storage/IO, backups, NAT/data transfer, and model hosting. Main AWS drivers are ECS/Fargate CPU, memory and runtime; RDS compute, storage, I/O and backup; data transfer/NAT; CloudWatch ingestion/retention; and any inference service. Estimate with measured workload and the [ECS/Fargate pricing page](https://aws.amazon.com/ecs/pricing/) and [RDS PostgreSQL pricing page](https://aws.amazon.com/rds/postgresql/pricing/). No price estimate or production cost claim is made here.
+Cost depends on region, traffic, availability, retention, storage/IO, backups, NAT/data transfer, and model hosting. Main AWS drivers are ECS/Fargate CPU, memory and runtime; RDS compute, storage, I/O and backup; ALB and public IPv4 addresses; data transfer/NAT; CloudWatch ingestion/retention; and any inference service. A dated screening range and assumptions are in [`docs/deployment/COST_ESTIMATION.md`](../deployment/COST_ESTIMATION.md); it is not a quote or spend cap. Recalculate with the [AWS Pricing Calculator](https://calculator.aws/) before provisioning.
 
 ## Threat model and operational response
 

@@ -1,5 +1,7 @@
 # Enterprise AI Platform — Implementation Gap Analysis
 
+> **Historical baseline:** The source audit below describes the repository on 2026-12-12 at HEAD `9a1e31ec0c911ba5fbd25d21f93da28de1c791fc`. It is preserved as audit history. The dated continuation at the end records later implementation and verification and supersedes earlier statements that six workflows, S3 reads, Bedrock support, or Terraform were absent.
+
 **Audit phase:** Phase 1 — repository/source baseline  
 **Inspection date:** 2026-12-12 (Asia/Karachi)  
 **Repository:** `/Users/dev/projects/enterprise-ai-platform`  
@@ -224,3 +226,28 @@ This update records the latest continuation and supersedes earlier statements th
 6. Implement IaC, secure cloud storage reads and model-artifact persistence, and perform backup/restore and migration/rollback rehearsals before any AWS deployment approval.
 
 See `docs/learning/PROJECT_LEARNING_GUIDE.md` for the actual architecture, system boundaries, local database usage, and AWS SDK/deployment learning path. No claim of production readiness is made.
+
+---
+
+## Continuation update — 2026-12-13
+
+This update supersedes earlier statements above about missing AWS source/storage, but the earlier six-workflow browser and API evidence remains historical and does not verify this continuation's changes.
+
+- Git baseline before this continuation: `main`, HEAD `338757705b3a3ab75da6926a8bf03921ef20df5d`, clean. No staging, commit, push, reset, or destructive Git operation has occurred.
+- Applicable workflow controls now use an accessible shared dialog with validation, loading/error state and cancellation. The static/source changes have not yet been exercised after sign-in in Chromium.
+- Knowledge document storage now includes local/S3 get and metadata operations. An admin-only tenant-scoped download route returns indexed content with private/no-store and nosniff headers. S3 adapters are fake-client tested only; no AWS object was accessed.
+- Model artifacts now have local/S3 storage adapters. SHA-256 is checked when activating and immediately before inference deserialization. No S3 artifact was loaded from AWS.
+- The provider supports Ollama and Bedrock Converse, including control-plane status checks for foundation models and inference profiles. No live LLM inference was performed.
+- `infra/terraform/` contains VPC, security groups, RDS PostgreSQL 17, S3, ECR, ECS, IAM, Secrets Manager references, HTTPS/Route 53/ACM, CloudWatch/SNS and budget source, plus S3/Bedrock policy templates. Terraform formatting was checked. Terraform was not initialized, provider-downloaded, validated by a provider-backed plan, or applied. No AWS resources were created by this continuation.
+- `docs/deployment/`, operations and learning documentation now describe actual source, manual steps, screening costs and limits. The estimate is not a quote; the USD 100 budget is only an alert.
+- Focused local regression: **86 passed, 4 skipped, 3 warnings in 13.86s; exit 0**. The PostgreSQL-only cases were skipped because this focused run deliberately had an empty PostgreSQL URL.
+- A new internal-only PostgreSQL test container had tmpfs storage, no host port, and no Docker volume. All Alembic revisions applied from an empty database through `d2471c9e83aa`. The complete PostgreSQL suite then reported **289 passed, 0 skipped, 4 warnings in 59.65s; exit 0**. A separate cached-model PostgreSQL/pgvector RAG test reported **1 passed, 3 warnings in 15.52s; exit 0**. Exact commands and boundaries are in [`../testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md).
+- The browser tab is currently signed out. No login credential or `.env` value was inspected or recovered. New post-login dashboard verification remains pending operator sign-in.
+- PostgreSQL RLS, live provider inference, AWS runtime, production cost, cloud backup/restore, production IAM/network behavior, and browser role matrix remain release gates. This is not production readiness.
+
+### Final source and test evidence — 2026-12-13
+
+- Bedrock and S3 adapters are covered by fake-client/unit tests only. Ollama was unreachable locally; no inference call was made. Terraform formatting is checked, but provider-backed validation and a plan remain unverified.
+- Production Compose interpolation/configuration, changed Python syntax, JavaScript syntax, shell syntax, template JSON substitutions, and `git diff --check` were checked locally without starting production services.
+- The dashboard session expired to signed-out state before the new dialog controls could be exercised. Earlier 2026-12-12 acceptance remains historical evidence; the post-change browser verification is still pending.
+- The persistent development database and its volume were not queried or modified during this continuation. Only the disposable test database revision and extension were queried. The disposable test DB container/network are removed after test completion; the existing acceptance and persistent containers are left running.
