@@ -100,7 +100,7 @@ The first full-suite attempt after migration had `291 passed, 3 failed, 4 warnin
 
 ### Terraform, TLS, browser and AWS boundary
 
-`terraform -chdir=infra/terraform init -backend=false`, recursive `fmt -check`, and provider-backed `validate` passed with Terraform 1.17.3 and AWS provider 6.75.0. `.terraform/` is ignored; `.terraform.lock.hcl` is not ignored and remains untracked for review. No plan, AWS identity query, apply, upload, or AWS call occurred.
+`terraform -chdir=infra/terraform init -backend=false`, recursive `fmt -check`, and provider-backed `validate` passed with Terraform 1.17.3 and AWS provider 6.75.0. `.terraform/` is ignored; `.terraform.lock.hcl` is tracked at the current `main` HEAD (`db0e91718b83764797269e8aa89e02dfa4d6c2a0`). No plan, AWS identity query, apply, upload, or AWS call occurred.
 
 Production API and migration tasks use `sslmode=verify-full` and `/app/certs/rds-global-bundle.pem`; the production image fetches and parses the official Amazon RDS global bundle at build time. TLS URL construction and required-CA behavior are covered by unit tests. A live RDS certificate/hostname handshake has not been tested.
 

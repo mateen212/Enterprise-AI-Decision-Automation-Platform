@@ -1,6 +1,6 @@
 # AWS demonstration deployment guide
 
-**Status:** operator-run instructions only. Terraform was initialized locally with backend initialization disabled, formatted, and provider-validated on 2026-12-13; the lockfile pins AWS provider 6.75.0. No AWS identity was queried and no plan, apply, upload, or cloud resource operation was performed. Manual account-specific review and provisioning remain the operator's action.
+**Status:** operator-run instructions only. Terraform was initialized locally with backend initialization disabled, formatted, and provider-validated on 2026-12-15; the tracked lockfile pins AWS provider 6.75.0. No AWS identity was queried and no plan, apply, upload, or cloud resource operation was performed. Manual account-specific review and provisioning remain the operator's action.
 
 ## Before starting
 

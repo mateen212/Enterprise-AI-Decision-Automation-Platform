@@ -225,8 +225,7 @@ The existing approximate **USD 80–120/month** demonstration range assumes one 
 
 ### Git and local environment snapshot
 
-- Branch `main`, HEAD `dbb8fdd6eb294b218027388e171f72c345f63342`, one commit ahead of `origin/main`.
-- One staged path: `.env.example`. It was already staged at the first status check in this continuation and was left staged; no staging command was run.
-- Nineteen unstaged paths: the production Dockerfile, database settings and TLS tests, production Compose, Terraform main/README, and the architecture, deployment, learning, operations, release, and testing reports listed in the Git status.
-- One untracked file: `infra/terraform/.terraform.lock.hcl`. `.terraform/` is ignored; the lockfile is not ignored.
-- No commit, push, reset, or other history operation occurred. The persistent development and prior acceptance databases were not queried or modified; existing containers remained running. Only the newly created disposable PostgreSQL test container and internal network were removed.
+- Branch `main` is at `db0e91718b83764797269e8aa89e02dfa4d6c2a0` (`b`), matching `origin/main`. The four report updates made for this continuation are unstaged in `docs/deployment/AWS_DEPLOYMENT_GUIDE.md`, `docs/operations/PRODUCTION_VERIFICATION_CHECKLIST.md`, this report, and `docs/testing/ACCEPTANCE_TEST_REPORT.md`; no files are staged or untracked.
+- This HEAD contains the verified source, documentation, and provider lockfile. Git shows the lockfile as tracked; `.terraform/` remains ignored.
+- Git advanced from the earlier `dbb8fdd6eb294b218027388e171f72c345f63342` snapshot between checks. This continuation did not create a commit or push.
+- The persistent development and prior acceptance databases were not queried or modified; existing containers remained running. Only the disposable PostgreSQL test container and internal network created for the test run were removed.
