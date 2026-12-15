@@ -121,7 +121,7 @@ AWS's supported pgvector versions change with engine releases; check the [RDS Po
 - **Monitoring:** readiness reports database connectivity; request/workflow events and audit records provide application history. Production still needs centralized alerts, retention, alert ownership, and operational response drills.
 - **Cost:** begin with one small API service, one database, and object storage; scale from measured workloads. Use tags, budgets/alerts, log retention, request/egress controls, and a current calculator estimate. Bedrock inference, multi-AZ database, load balancing, NAT, backups, and traffic transfer can dominate a small demonstration budget.
 
-The Terraform plan uses ECS tasks in public subnets with public IPs to avoid NAT costs; only the ALB can ingress to app port 8000, and the database remains private. This is a cost trade-off. The current DB config uses `sslmode=require`; it encrypts transport but does not verify hostname/certificate. Before customer data, use `verify-full` with a maintained RDS CA bundle. RLS is still absent, Terraform state is local, and no cloud restore has been rehearsed.
+The Terraform example uses ECS tasks in public subnets with public IPs to avoid NAT costs; only the ALB can ingress to app port 8000, and the database remains private. This is a cost trade-off. Production API and migration configuration now uses `sslmode=verify-full` with the RDS CA bundle in the image; a live RDS TLS handshake remains untested. RLS is still absent, Terraform state is local, and no cloud restore has been rehearsed.
 
 ## 8. How to run and use the local project
 
@@ -149,7 +149,7 @@ Run tests only against an isolated database or the isolated in-memory test fixtu
 python -m pytest -q -p no:cacheprovider backend/app/tests
 ```
 
-For AWS, follow the operator guide after reviewing the account, region, cost, IaC and security boundaries. The current continuation did not contact AWS. Terraform formatting was checked; provider-backed validation was not run because no AWS provider plugin was cached and downloads were not made.
+For AWS, follow the operator guide after reviewing the account, region, cost, IaC and security boundaries. No AWS account was contacted. Terraform 1.17.3 initialized with `-backend=false`, passed recursive formatting and provider-backed validation with AWS provider 6.75.0; no AWS plan or apply was run.
 
 ## 9. Acceptance evidence and known limitations
 

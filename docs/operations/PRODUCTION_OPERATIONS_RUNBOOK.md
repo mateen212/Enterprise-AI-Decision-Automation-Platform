@@ -1,6 +1,6 @@
 # Production Operations Runbook — Draft for Deployment Design
 
-**Status:** operations design. Terraform source exists locally but is unvalidated against an account and unapplied; production infrastructure and integrations are not configured.
+**Status:** operations design. Terraform passed local provider-backed validation but has not been planned against an AWS account or applied; production infrastructure and integrations are not configured.
 
 ## Before a deployment
 
@@ -20,4 +20,4 @@
 
 ## Current operational gaps
 
-No cloud resources have been provisioned, no AWS runtime has been tested, and no restore rehearsal or approved RPO/RTO exists. The S3 adapter is implemented and fake-client tested only. The current DB setting uses TLS `require` without certificate/hostname verification; use `verify-full` with a maintained RDS CA bundle before real customer data. PostgreSQL RLS, WAF, broad error/latency alarms, rate limits, external integrations and tested incident response remain gates. The local Compose API port is published on all host interfaces; do not expose this development Compose configuration as production ingress.
+No cloud resources have been provisioned, no AWS runtime has been tested, and no restore rehearsal or approved RPO/RTO exists. The S3 adapter is implemented and fake-client tested only. Production API and migration tasks now require TLS `verify-full` and a readable RDS CA bundle; an actual RDS certificate/hostname handshake remains a deployment gate. PostgreSQL RLS, WAF, broad error/latency alarms, rate limits, external integrations and tested incident response remain gates. The local Compose API port is published on all host interfaces; do not expose this development Compose configuration as production ingress.

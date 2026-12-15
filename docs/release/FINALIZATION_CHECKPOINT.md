@@ -82,3 +82,14 @@ Implement accessible workflow dialogs first, then test those UI interactions wit
 - Changed frontend dialogs are not yet verified in the browser after sign-in; the existing Chromium page is signed out. No credential was inspected or recovered.
 - Terraform source is present and formatted, but no `init`, provider-backed `validate`, `plan`, `apply`, AWS API call, upload, or deployment occurred. Live Ollama was unreachable; Bedrock and S3 are mock-tested only.
 - Status remains **NOT READY** for production/pilot. Browser acceptance, Terraform review/validation, AWS/provider runtime, RLS or reviewed alternative, backup/restore, cost approval, and independent security/operations gates remain.
+
+## Final pre-deployment update — 2026-12-15
+
+This update supersedes the older test count, provider validation status, and TLS claims above. The earlier checkpoint remains historical evidence.
+
+- Fresh isolated PostgreSQL 17 + pgvector suite: **294 passed, 0 skipped, 4 warnings in 84.02s; exit 0**. Migrations upgraded from empty to `d2471c9e83aa`; extension version `1.0.0`.
+- Terraform `init -backend=false`, `fmt -check -recursive`, and provider-backed `validate` passed with AWS provider 6.75.0. The lockfile records checksums; no plan, AWS access, apply, upload, or deployment occurred.
+- Production API and migration tasks use `verify-full` with the RDS CA bundle in the production image. A live RDS TLS handshake is untested.
+- Browser dialog acceptance is pending: Chromium displayed the login form and the user could not sign in. No credentials were accessed.
+- The cost estimate counts four secrets: three app-managed plus the RDS-managed master-user secret. See `docs/deployment/COST_ESTIMATION.md` for the updated assumptions and current AWS price references.
+- Persistent development/acceptance DBs and existing containers were untouched; only the new disposable test DB/network were removed. Production readiness remains **NOT READY**.

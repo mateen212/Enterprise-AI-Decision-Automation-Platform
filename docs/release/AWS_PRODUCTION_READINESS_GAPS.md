@@ -1,6 +1,6 @@
 # AWS Production Readiness Gaps
 
-**Review date:** 2026-12-13 (Asia/Karachi)
+**Review date:** 2026-12-15 (Asia/Karachi)
 **Deployment status:** not deployed; no AWS account/API/resource was accessed.
 
 ## Local preparation now present
@@ -13,9 +13,9 @@
 
 ## Open release gates
 
-- **Terraform:** no provider initialization, `validate`, plan, peer review, or apply. The AWS provider was not downloaded. Inspect account/region, provider versions, resource policies, networking, task role separation, and cost in a reviewed plan before provisioning.
+- **Terraform:** local init with `-backend=false`, formatting, and provider-backed `validate` passed with AWS provider 6.75.0. No account-specific plan, independent peer review, or apply has occurred. Inspect account/region, resource policies, networking, task-role separation, and cost in a reviewed plan before provisioning.
 - **Network:** the demo avoids NAT by placing Fargate tasks in public subnets with public IPv4; ingress to port 8000 is restricted to the ALB and RDS is private. This is a cost trade-off, not a production network recommendation. There is no WAF, dedicated private app egress path, or explicit egress allowlist.
-- **Database transport:** current task configuration uses `sslmode=require`, which encrypts transport without validating the database server identity. Use `verify-full` with the maintained RDS CA bundle before customer data.
+- **Database transport:** production task configuration now uses `sslmode=verify-full` and the RDS global CA bundle baked into the image. URL construction and fail-closed CA configuration are covered by unit tests. A live RDS certificate/hostname handshake remains unverified.
 - **Tenant isolation:** PostgreSQL RLS is absent. Application authorization and tenant predicates need an independent review and adversarial two-tenant acceptance; decide whether to add RLS or document an approved compensating-control exception.
 - **Object storage:** no live IAM/S3 authorization, version recovery, retention, restore, or malware scanning was tested. Fake-client tests do not prove task-role policies or AWS behavior.
 - **AI:** Ollama was unreachable in the latest local status check. Bedrock is not configured or live-invoked; account access, region/model/profile, data terms, quota, structured output, latency and cost remain unchecked.

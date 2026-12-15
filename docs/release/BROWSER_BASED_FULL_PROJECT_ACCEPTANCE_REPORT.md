@@ -530,3 +530,11 @@ The previously recorded PostgreSQL-configured full-suite result remains **289 pa
 **Current acceptance verdict:** browser dialogs and workflow action controls remain **NOT VERIFIED**. The earlier 289-test PostgreSQL result remains reported evidence but was not rerun. No production or AWS readiness claim is made.
 
 The repository started this continuation clean at `main` / `6432f85bb3d95373b6f49497ff83503a959a2c59`. At report completion, the same HEAD remains, with no staged or untracked files and seven unstaged modified files created by the documentation, policy, and test updates in this continuation. No commit or push was made. A read-only Docker inventory showed the existing `final-acceptance-api-20261212` / `final-acceptance-db-20261212` and `enterprise-ai-api` / `enterprise-ai-db` containers running; this continuation did not query or modify database contents and did not restart or remove containers.
+
+## Pre-deployment verification addendum — 2026-12-15
+
+The current dashboard tab remained at the login form and the user was unable to sign in. Updated dialogs and authenticated review/approval/rejection/escalation/additional-information/mock-execution controls were **not tested in the browser**. No credential was inspected or entered and no browser data was changed.
+
+A fresh disposable PostgreSQL 17 + pgvector full-suite run passed **294 tests, 0 skipped, 4 warnings in 84.02s; exit 0**, with migration head `d2471c9e83aa` and pgvector `1.0.0`. The run and its exact command are documented in [`../testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md). This supersedes the older 289-test result in this report.
+
+Terraform `init -backend=false`, recursive formatting, and provider-backed validation passed locally with AWS provider 6.75.0. No plan, AWS access, apply, upload, or deployment occurred. Production DB configuration now uses `verify-full` plus the official RDS CA bundle; a live RDS TLS handshake is still unverified. The persistent development database and existing containers were left untouched; only the newly created temporary PostgreSQL test container and internal network were cleaned up.

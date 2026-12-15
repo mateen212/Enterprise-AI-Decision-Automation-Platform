@@ -245,6 +245,16 @@ This update supersedes earlier statements above about missing AWS source/storage
 - The browser tab is currently signed out. No login credential or `.env` value was inspected or recovered. New post-login dashboard verification remains pending operator sign-in.
 - PostgreSQL RLS, live provider inference, AWS runtime, production cost, cloud backup/restore, production IAM/network behavior, and browser role matrix remain release gates. This is not production readiness.
 
+## Pre-deployment verification update — 2026-12-15
+
+This update supersedes the prior continuation's test count and local Terraform/TLS status; earlier implementation findings remain applicable.
+
+- Fresh disposable PostgreSQL 17 + pgvector suite: **294 passed, 0 skipped, 4 warnings in 84.02s; exit 0**, with all migrations from empty through `d2471c9e83aa` and vector extension `1.0.0`.
+- Terraform 1.17.3 `init -backend=false`, recursive `fmt -check`, and provider-backed `validate` passed using the locked AWS provider 6.75.0. No account-specific plan, AWS access, or apply occurred.
+- Production PostgreSQL configuration now enforces `verify-full` and requires a readable CA bundle. The production image downloads and validates the official RDS global bundle. URL configuration tests passed; a real RDS TLS handshake is not verified.
+- The authenticated browser scenarios remain pending because Chromium showed the login form and the user could not sign in. No credentials were inspected.
+- AWS services, upload/deploy, persistent databases, and existing Docker volumes remain untouched. Production readiness remains **NOT READY**.
+
 ### Final source and test evidence — 2026-12-13
 
 - Bedrock and S3 adapters are covered by fake-client/unit tests only. Ollama was unreachable locally; no inference call was made. Terraform formatting is checked, but provider-backed validation and a plan remain unverified.

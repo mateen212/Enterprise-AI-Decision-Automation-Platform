@@ -16,7 +16,7 @@ This is a release gate, not evidence that production is ready. Mark an item comp
 - [ ] Use approved SSO and least-privilege operator access; no long-lived AWS access keys in application runtime.
 - [ ] Verify bootstrap token lifecycle, first-administrator creation, invitation/password reset and suspended-user behavior.
 - [ ] Verify runtime DB role is distinct from migration/master role.
-- [ ] Change database transport from `sslmode=require` to certificate and hostname verification (`verify-full`) with a maintained RDS CA bundle.
+- [ ] Confirm the production task and migration task both use `sslmode=verify-full`, a current readable Amazon RDS CA bundle, and the RDS DNS endpoint; verify a successful TLS handshake and a hostname-mismatch failure in the target environment.
 - [ ] Verify secret rotation and propagation to ECS tasks; confirm no token, password, PII, request body or raw provider error appears in logs.
 
 ## Release and data safety
@@ -43,4 +43,4 @@ This is a release gate, not evidence that production is ready. Mark an item comp
 
 ## Current evidence state
 
-As of 2026-12-13, IaC is present locally and formatted but has not been initialized, provider-validated, plan-checked, or applied. No AWS resources, backups, restore drills, Bedrock inference, or deployment were performed. The disposable PostgreSQL regression and cached-model RAG results are recorded in [`../testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md). The latest dashboard dialog controls still need post-sign-in browser acceptance; SQLite results do not substitute for PostgreSQL evidence.
+As of 2026-12-15, Terraform `init -backend=false`, recursive formatting, and provider-backed `validate` passed locally with AWS provider 6.75.0; no plan or apply was run. `.terraform.lock.hcl` records the provider version/checksums and remains untracked for review; `.terraform/` is Git-ignored. The fresh full PostgreSQL 17 + pgvector suite passed 294 tests with zero skips and four warnings; details are in [`../testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md). The browser showed the login form and the user could not sign in, so the updated dialogs remain unverified. No AWS resources, backup/restore drill, Bedrock inference, or deployment were performed. TLS URL construction and fail-closed configuration passed unit tests, but no RDS certificate/hostname handshake has been tested.

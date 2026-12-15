@@ -1,12 +1,14 @@
 # Final Local Implementation and Release Preparation Report
 
-**Date:** 2026-12-13 (Asia/Karachi)  
+> **Latest evidence note (2026-12-15):** The “Final pre-deployment verification” section at the end supersedes earlier statements in this report about the PostgreSQL test count, Terraform validation, TLS configuration, and Git state.
+
+**Updated:** 2026-12-15 (Asia/Karachi); original implementation report dated 2026-12-13.
 **Release status:** **NOT READY** for production or limited pilot.  
 **Deployment status:** AWS not provisioned or deployed.
 
 ## Summary
 
-This continuation implemented the remaining local AI/provider, cloud-storage, Terraform, deployment-script, frontend-control, and handover work. It verified the complete repository test suite against an isolated PostgreSQL 17 + pgvector database and verified one real local embedding/RAG retrieval test. It did not verify latest frontend controls in an authenticated browser, live AI providers, AWS services, Terraform provider validation, cloud restore, or production operations.
+This continuation implemented the remaining local AI/provider, cloud-storage, Terraform, deployment-script, frontend-control, and handover work. The latest full suite passed against an isolated PostgreSQL 17 + pgvector database, and the real local embedding/RAG test ran offline. The authenticated frontend controls, live AI providers, AWS services, cloud restore, and production operations remain unverified.
 
 ## Completion table
 
@@ -17,8 +19,8 @@ This continuation implemented the remaining local AI/provider, cloud-storage, Te
 | Embeddings/RAG | VERIFIED LOCALLY | Cached `all-MiniLM-L6-v2` generated real vectors; dedicated offline PostgreSQL/pgvector retrieval and tenant filter test passed. |
 | LLM | PARTIAL | Ollama and Bedrock adapters, timeout/config/status/error paths, and structured response safeguards have tests. Ollama is unreachable; Bedrock was mocked and never invoked. |
 | S3 adapters | PARTIAL | Tenant-prefixed knowledge/model artifact upload, read, metadata, delete, error handling and checksum paths have fake-client tests. No AWS runtime test. |
-| Terraform/IaC | PARTIAL | Terraform source was formatted and locally reviewed. No provider init, validate, plan, apply or independent review. |
-| PostgreSQL regression | VERIFIED LOCALLY | All 289 tests passed with a non-empty test DB URL pointing only to an isolated disposable PostgreSQL database. Migration head `d2471c9e83aa`, vector 1.0.0. |
+| Terraform/IaC | PARTIAL | Terraform init with `-backend=false`, format check, and provider-backed validation passed with AWS provider 6.75.0. No account plan, apply, or independent review. |
+| PostgreSQL regression | VERIFIED LOCALLY | All 294 tests passed with a non-empty test DB URL pointing only to an isolated disposable PostgreSQL database. Migration head `d2471c9e83aa`, vector 1.0.0. |
 | Browser acceptance | PARTIAL | Historical synthetic browser/API results are preserved in the acceptance report. Current browser is signed out; no post-change dialog or role-matrix interaction is claimed. |
 | AWS deployment/production | NOT VERIFIED | No AWS access, provisioning, upload, Bedrock call, deployment, backup/restore, alert, or rollback. |
 
@@ -31,27 +33,27 @@ This continuation implemented the remaining local AI/provider, cloud-storage, Te
 - Offline embedding support and deployment DB role: `backend/app/scripts/prepare_embedding_model.py`, `backend/app/scripts/migrate_and_provision_runtime_role.py`.
 - Production image and Compose configuration: `backend/Dockerfile.production`, `docker-compose.production.yml`.
 - Local deployment scripts: `scripts/aws/build-production-image.sh`, `scripts/aws/push-image-to-ecr.sh`. The ECR push script was not executed.
-- Terraform source: `infra/terraform/main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`, `README.md`, and two least-privilege IAM templates in `infra/terraform/policies/`.
+- Terraform inventory: `infra/terraform/main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`, `README.md`, `.terraform.lock.hcl`, and the two IAM templates in `infra/terraform/policies/`.
 
 The application remains a modular monolith with staged API actions. It does not use Airflow or LangGraph, and no worker/queue was added. The six business integrations continue to record mock actions only.
 
 ## Verification results
 
-The exact full suite command and complete summary are in [`../testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md): **289 passed, 0 skipped, 4 warnings in 59.65s, exit code 0**. A dedicated actual embedding/RAG test passed **1 passed, 3 warnings in 15.52s, exit code 0**. The disposable database upgraded from empty through revision `d2471c9e83aa` and reported pgvector `1.0.0`.
+The exact latest full-suite command and complete summary are in [`../testing/ACCEPTANCE_TEST_REPORT.md`](../testing/ACCEPTANCE_TEST_REPORT.md): **294 passed, 0 skipped, 4 warnings in 84.02s, exit code 0**. The disposable database upgraded from empty through revision `d2471c9e83aa` and reported pgvector `1.0.0`.
 
-Compose configuration parsing, `node --check`, shell syntax, Python compilation, Terraform formatting, IAM template JSON substitutions, and `git diff --check` passed. Terraform provider-backed `validate`/`plan` and production image rebuild were not run. See the testing report for exact boundaries and commands.
+Production Compose configuration parsing, `node --check`, shell syntax, Python AST parsing, Terraform formatting and provider-backed `validate`, IAM policy regression coverage, and `git diff --check` passed. Terraform plan/apply and production image rebuild were not run. See the testing report for exact boundaries and commands.
 
 ## Security and operational limitations
 
 - Tenant isolation is application-enforced; PostgreSQL RLS is absent.
-- `DATABASE_SSLMODE=require` encrypts traffic but does not validate RDS server identity. Use `verify-full` with the current RDS CA bundle before customer data.
+- Production configuration requires `DATABASE_SSLMODE=verify-full` with the RDS CA bundle. URL construction and fail-closed CA configuration are tested, but no live RDS certificate/hostname handshake has been verified.
 - Terraform demo tasks use public subnet IPv4 to avoid NAT cost; application ingress to 8000 is restricted to the ALB, and RDS is private. This requires independent network review.
 - The budget is an alert, not a cost cap. Current `us-east-1` screening estimate is roughly USD 80–120/month before inference and variable costs.
 - No production backup/restore, RPO/RTO, key rotation, cloud alert-delivery, load, abuse, full security review, SSO, WAF, rate limiting, or deployment rollback has been proven.
 - The current dialog changes require authenticated browser acceptance. No user password/token is requested or stored in this report.
 - Model performance, LLM analysis, S3 access, IAM scope, and Bedrock availability are not verified against real tenant data or AWS.
 
-## Git and environment
+## Git and environment — earlier snapshot (superseded by the latest verification below)
 
 At final verification, branch was `main`, HEAD was `338757705b3a3ab75da6926a8bf03921ef20df5d`. Status was 1 staged path (`.env.example`), 34 modified unstaged paths, and 21 untracked files. `.env.example` was already staged when first observed; the staging origin is not established. No staging/history operation was performed in this continuation. Nothing was committed or pushed.
 
@@ -127,8 +129,8 @@ The persistent development database was not queried or modified. Existing contai
 ## Exact owner actions remaining
 
 1. Sign in privately to the existing isolated dashboard browser session and verify the updated dialog controls and role restrictions; do not send the password/token in chat.
-2. Have an independent engineer review the Terraform HCL, IAM, public subnet/public IPv4 trade-off, certificate flow, database role migration script, and `sslmode` configuration. Run provider-backed `terraform validate` and a protected plan only after choosing account, region, domain, and budget.
-3. Choose the AWS region, DNS zone/domain, RDS version/pgvector compatibility, approved Bedrock model/profile and data terms; replace the current `require` TLS mode with hostname verification.
+2. Have an independent engineer review the Terraform HCL, IAM, public subnet/public IPv4 trade-off, certificate flow, database role migration script, and `sslmode` configuration. Provider-backed `validate` passed locally; create and review an account-specific plan only after choosing account, region, domain, and budget.
+3. Choose the AWS region, DNS zone/domain, RDS version/pgvector compatibility, approved Bedrock model/profile and data terms; test `verify-full` certificate and hostname validation against the target RDS endpoint.
 4. Obtain a current account-specific cost estimate. Decide whether the USD 80–120/month demonstration range and ongoing charges are acceptable. Budget alerts do not cap spend.
 5. Create secrets through the approved secret manager, provision only after separate review/authorization, build the immutable Linux/x86_64 image, upload it, run the one-off migration task, create the first administrator privately, and verify health and two-tenant behavior.
 6. Complete S3/runtime IAM, backup/restore, migration rollback, monitoring/alerts, dependency/image scans, independent security review, and production operational acceptance before real customer data or non-mock business actions.
@@ -160,7 +162,7 @@ The guide’s Bedrock section matches the application’s `Converse` adapter and
 
 ### Cost and manual deployment
 
-The planning estimate remains roughly **USD 80–120/month** for the assumptions in `docs/deployment/COST_ESTIMATION.md`: continuous single Fargate task, single-AZ small RDS, ALB, public IPv4, three secrets, and low storage/log volume in example region `us-east-1`. Bedrock inference is excluded; taxes, WAF, multi-AZ, high transfer/logs/backups, and account-level pricing are also excluded. The USD 100 budget sends notifications and does not limit charges. The owner must rerun AWS Pricing Calculator for the selected region, account, model, usage and lifecycle before provisioning.
+The planning estimate remains roughly **USD 80–120/month** for the assumptions in `docs/deployment/COST_ESTIMATION.md`: continuous single Fargate task, single-AZ small RDS, ALB, public IPv4, four Secrets Manager secrets (three application secrets plus the RDS-managed master secret), and low storage/log volume in example region `us-east-1`. Bedrock inference is excluded; taxes, WAF, multi-AZ, high transfer/logs/backups, and account-level pricing are also excluded. The USD 100 budget sends notifications and does not limit charges. The owner must rerun AWS Pricing Calculator for the selected region, account, model, usage and lifecycle before provisioning.
 
 Manual owner sequence (not run here):
 
@@ -182,3 +184,49 @@ The latest previously recorded PostgreSQL full suite is **289 passed, 0 skipped,
 **Final assessment:** suitable only as a candidate for a controlled AWS demonstration after provider-backed validation and the owner deployment steps; not ready for a controlled demonstration today because browser acceptance and AWS validation are incomplete. **Not production ready.**
 
 At completion, Git remains on `main` at `6432f85bb3d95373b6f49497ff83503a959a2c59`: no staged or untracked files, seven unstaged modified files from this continuation, and no commit or push. The existing acceptance and development containers were left running; no database content was queried or modified.
+
+## Final pre-deployment verification — 2026-12-15
+
+The full PostgreSQL suite described below ran on 2026-12-13; this addendum was completed on 2026-12-15.
+
+### Browser acceptance
+
+The current in-app Chromium tab at `http://127.0.0.1:18081/dashboard/` displayed the tenant login form. The user said they could not sign in. No credential was inspected or entered and no UI action changed data. Dialogs for review, approval, rejection, escalation, additional-information submission, mock execution, and status/history remain **not browser-verified**.
+
+### PostgreSQL regression and test environment
+
+A new PostgreSQL 17 + pgvector database was created on an internal-only network with tmpfs storage, no published port, and no persistent volume. All migrations applied from empty through `d2471c9e83aa`; pgvector reported `1.0.0`. The database remained at that revision after tests. The test runner used read-only source mounts, an isolated writable `/tmp` for artifacts, and the pre-existing embedding cache mounted read-only with network-offline flags.
+
+Exact command inside the runner:
+
+```sh
+python -m pytest -q -p no:cacheprovider -c /workspace/pytest.ini /workspace/backend/app/tests
+```
+
+Final result: **294 passed, 0 skipped, 4 warnings in 84.02s; exit code 0.** Three warnings are PyO3 deprecations; one is Starlette's deprecated 422 status constant. During the first full run there were three resolved test/setup failures: one attempt to write model artifacts to the read-only image root and two assertions that did not account for SQLAlchemy URL-encoding the CA path. The runner was redirected to `/tmp`, and the tests were corrected to parse URL query values. The final rerun passed. The initial migration setup also stopped before applying schema because a synthetic JWT fixture failed the entropy check; cleanup ran.
+
+The persistent development database and previous acceptance database were not queried or modified. The new test database/network were removed after the run; existing containers were left running.
+
+### Terraform, TLS, and deployment package
+
+- `terraform -chdir=infra/terraform init -backend=false`: passed.
+- `terraform -chdir=infra/terraform fmt -check -recursive`: passed.
+- `terraform -chdir=infra/terraform validate`: passed with Terraform 1.17.3 and `hashicorp/aws` 6.75.0.
+- `infra/terraform/.terraform.lock.hcl` records provider version/checksums and is not ignored; `.terraform/` is ignored. No plan, AWS identity query, apply, upload, or AWS API call occurred.
+- Production API and migration tasks configure `sslmode=verify-full` with `/app/certs/rds-global-bundle.pem`. The production Dockerfile downloads and validates the official Amazon RDS global CA bundle at build time. Unit tests cover strict URL configuration and missing CA behavior. No RDS certificate/hostname handshake has been tested.
+- Production Compose parsing, JavaScript syntax, shell syntax, Python AST parsing of 123 files, and `git diff --check` passed. No production image rebuild occurred.
+- The deployment guide documents the required account/region setup, variables, validation/plan review, billable apply, secrets, model-weight image build, ECR upload, one-off migrations, app startup, bootstrap, onboarding, Bedrock/S3 checks, six-workflow acceptance, monitoring, cost, cleanup, and rollback.
+
+### Cost and readiness
+
+The existing approximate **USD 80–120/month** demonstration range assumes one 0.5-vCPU/2-GiB Linux/x86 Fargate task running continuously, single-AZ `db.t4g.small` RDS with 20 GiB, low-use ALB, roughly three public IPv4 addresses, four Secrets Manager secrets (three application secrets plus the RDS-managed master secret), and modest S3/ECR/log usage in the example `us-east-1` region. Bedrock tokens, taxes, WAF, NAT/private endpoints, multi-AZ, unusually high I/O/transfer/logs, and account-specific charges are excluded. AWS published pricing dimensions and links are in `docs/deployment/COST_ESTIMATION.md`; a real account/region calculator estimate is still required. The USD 100 budget is an alert, not a cap.
+
+**Assessment:** local test and Terraform schema evidence is stronger, but this checkout is not deployment-approved yet. For a controlled AWS demonstration, the owner must complete a reviewed account-specific plan, resolve browser acceptance, set secrets, build/scan/push an immutable image, run migrations, deploy, and verify AWS runtime. **Production readiness remains NOT READY** because tenant RLS or an accepted alternative, private networking/egress, live TLS, restore, alarms, security review, cost approval, and production operational gates remain open.
+
+### Git and local environment snapshot
+
+- Branch `main`, HEAD `dbb8fdd6eb294b218027388e171f72c345f63342`, one commit ahead of `origin/main`.
+- One staged path: `.env.example`. It was already staged at the first status check in this continuation and was left staged; no staging command was run.
+- Nineteen unstaged paths: the production Dockerfile, database settings and TLS tests, production Compose, Terraform main/README, and the architecture, deployment, learning, operations, release, and testing reports listed in the Git status.
+- One untracked file: `infra/terraform/.terraform.lock.hcl`. `.terraform/` is ignored; the lockfile is not ignored.
+- No commit, push, reset, or other history operation occurred. The persistent development and prior acceptance databases were not queried or modified; existing containers remained running. Only the newly created disposable PostgreSQL test container and internal network were removed.

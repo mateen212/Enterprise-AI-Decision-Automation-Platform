@@ -6,7 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/app/models/artifacts/huggingface \
     TRANSFORMERS_CACHE=/app/models/artifacts/huggingface \
     HF_HUB_OFFLINE=1 \
-    TRANSFORMERS_OFFLINE=1
+    TRANSFORMERS_OFFLINE=1 \
+    DATABASE_SSLMODE=verify-full \
+    DATABASE_SSLROOTCERT=/app/certs/rds-global-bundle.pem
 
 ARG INCLUDE_EMBEDDING_MODEL=0
 
@@ -25,6 +27,11 @@ RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.or
 COPY --chown=app:app backend/ ./backend/
 COPY --chown=app:app frontend/ ./frontend/
 COPY --chown=app:app alembic.ini ./alembic.ini
+
+# Keep the official Amazon RDS root bundle in the immutable production image.
+# The HTTPS source is documented by AWS and certificate verification remains
+# enabled for the download itself.
+RUN python -c 'from pathlib import Path; from urllib.request import urlopen; import ssl; url="https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"; path=Path("/app/certs/rds-global-bundle.pem"); path.parent.mkdir(parents=True, exist_ok=True); response=urlopen(url, timeout=30); data=response.read(); response.close(); assert data.count(b"-----BEGIN CERTIFICATE-----") >= 1 and b"-----END CERTIFICATE-----" in data, "downloaded RDS CA bundle is not PEM"; path.write_bytes(data); path.chmod(0o644); ssl.create_default_context(cafile=str(path))'
 
 # Model acquisition is opt-in at image-build time. Runtime remains offline and
 # EMBEDDING_LOCAL_FILES_ONLY=true fails closed if these files are absent.

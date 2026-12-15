@@ -9,8 +9,8 @@ services:
     environment:
       ENVIRONMENT: production
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the managed PostgreSQL service}
-      DATABASE_SSLMODE: ${DATABASE_SSLMODE:-require}
-      DATABASE_SSLROOTCERT: ${DATABASE_SSLROOTCERT:-}
+      DATABASE_SSLMODE: ${DATABASE_SSLMODE:-verify-full}
+      DATABASE_SSLROOTCERT: ${DATABASE_SSLROOTCERT:-/app/certs/rds-global-bundle.pem}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a generated 64-character hexadecimal signing key}
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
       ALLOW_TENANT_REGISTRATION: "false"

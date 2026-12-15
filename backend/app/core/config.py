@@ -1,12 +1,14 @@
 
 import math
+import os
 import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
 
 
 class Settings(BaseSettings):
@@ -14,6 +16,7 @@ class Settings(BaseSettings):
         env_file=".env",
         extra="ignore",
         populate_by_name=True,
+        hide_input_in_errors=True,
     )
 
     app_name: str = "Enterprise AI Decision & Automation Platform"
@@ -217,6 +220,35 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security_settings(self):
+        database_url = self.database_url
+        if database_url:
+            try:
+                parsed_url = make_url(database_url)
+            except Exception:
+                raise ValueError("DATABASE_URL is not a valid SQLAlchemy connection URL.") from None
+            if parsed_url.drivername.startswith("postgresql"):
+                query = dict(parsed_url.query)
+                url_sslmode = query.get("sslmode")
+                if isinstance(url_sslmode, tuple):
+                    url_sslmode = url_sslmode[-1]
+
+                strict_modes = {"verify-ca", "verify-full"}
+                effective_sslmode = (
+                    self.database_sslmode
+                    if self.database_sslmode in strict_modes
+                    else url_sslmode or self.database_sslmode
+                )
+                if effective_sslmode in strict_modes:
+                    root_cert = self.database_sslrootcert or query.get("sslrootcert")
+                    if isinstance(root_cert, tuple):
+                        root_cert = root_cert[-1]
+                    root_cert = self._validated_database_root_cert(root_cert)
+                    query["sslmode"] = effective_sslmode
+                    query["sslrootcert"] = root_cert
+                    self.database_url = parsed_url.set(query=query).render_as_string(
+                        hide_password=False
+                    )
+
         if not self.database_url:
             if not all((self.database_host, self.database_name, self.database_username, self.database_password)):
                 raise ValueError(
@@ -224,7 +256,11 @@ class Settings(BaseSettings):
                     "DATABASE_USERNAME, and DATABASE_PASSWORD."
                 )
             query = {"sslmode": self.database_sslmode}
-            if self.database_sslrootcert:
+            if self.database_sslmode in {"verify-ca", "verify-full"}:
+                query["sslrootcert"] = self._validated_database_root_cert(
+                    self.database_sslrootcert
+                )
+            elif self.database_sslrootcert:
                 query["sslrootcert"] = self.database_sslrootcert
             self.database_url = URL.create(
                 "postgresql+psycopg",
@@ -235,6 +271,20 @@ class Settings(BaseSettings):
                 database=self.database_name,
                 query=query,
             ).render_as_string(hide_password=False)
+        if self.environment == "production":
+            parsed_database_url = make_url(self.database_url)
+            if parsed_database_url.drivername.startswith("postgresql"):
+                configured_sslmode = parsed_database_url.query.get("sslmode")
+                if isinstance(configured_sslmode, tuple):
+                    configured_sslmode = configured_sslmode[-1]
+                if configured_sslmode != "verify-full":
+                    raise ValueError(
+                        "DATABASE_SSLMODE=verify-full is required for production PostgreSQL connections."
+                    )
+                configured_root_cert = parsed_database_url.query.get("sslrootcert")
+                if isinstance(configured_root_cert, tuple):
+                    configured_root_cert = configured_root_cert[-1]
+                self._validated_database_root_cert(configured_root_cert)
         if self.platform_bootstrap_token == "":
             self.platform_bootstrap_token = None
         if self.platform_bootstrap_token is not None and len(self.platform_bootstrap_token) < 32:
@@ -306,6 +356,20 @@ class Settings(BaseSettings):
             )
 
         return self
+
+    @staticmethod
+    def _validated_database_root_cert(root_cert: str | None) -> str:
+        if not root_cert:
+            raise ValueError(
+                "DATABASE_SSLROOTCERT must point to a readable CA bundle when "
+                "DATABASE_SSLMODE is verify-ca or verify-full."
+            )
+        cert_path = Path(root_cert)
+        if not cert_path.is_file() or not os.access(cert_path, os.R_OK):
+            raise ValueError(
+                "DATABASE_SSLROOTCERT must point to an existing, readable CA bundle."
+            )
+        return str(cert_path)
 
 
 @lru_cache

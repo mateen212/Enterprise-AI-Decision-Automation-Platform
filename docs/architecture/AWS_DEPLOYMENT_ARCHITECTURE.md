@@ -1,6 +1,6 @@
 # AWS deployment architecture
 
-**State:** Terraform source exists in `infra/terraform/`; no AWS identity was queried and no resources were created, changed, or uploaded. Terraform provider-backed validation and deployment are pending the operator's separate manual work.
+**State:** Terraform source exists in `infra/terraform/`. Local provider-backed validation passed on 2026-12-13 with AWS provider 6.75.0; no AWS identity was queried and no resources were created, changed, or uploaded. Account-specific planning, peer review, and deployment remain operator tasks.
 
 ## Topology in this repository
 
@@ -29,7 +29,7 @@ The Terraform example has two public and two private subnets. RDS uses private s
 | S3 | Durable tenant-prefixed policy-document and model-artifact bytes; versioning supports recovery. | Local task storage is ephemeral and incompatible with scale-out. EFS would add cost/operational coupling for this object workload. |
 | ECR | Private immutable container image repository with scan-on-push. | A public image would not be appropriate for deployment. |
 | IAM task roles | Temporary SDK credentials for S3 and optional Bedrock model calls. | Static IAM user keys create long-lived credentials and are not used. ECS execution roles separately retrieve task-definition secrets and pull images. |
-| Secrets Manager | References for DB runtime role, JWT key, and one-time bootstrap token. | Parameter Store may cost less but changes secret lifecycle behavior; current Terraform uses Secrets Manager. |
+| Secrets Manager | Three application secrets for DB runtime role, JWT key and one-time bootstrap token, plus the RDS-managed master-user secret. | Parameter Store may cost less but changes secret lifecycle behavior; current Terraform uses Secrets Manager. |
 | ALB + ACM + Route 53 | HTTPS browser entry point and DNS. | A single public task IP avoids ALB cost but loses managed TLS/health routing and is not the selected design. |
 | CloudWatch + SNS + Budgets | Container logs, CPU alarms with email notification, and spend alerts. | A third-party monitoring stack adds integration and cost; this plan's monitoring is only basic. |
 | Bedrock (optional) | AWS-hosted model inference via Converse. | Ollama is local-only unless separately hosted on a private reachable service. A different hosted provider requires new provider/security review. |
@@ -45,10 +45,10 @@ The Terraform example has two public and two private subnets. RDS uses private s
 ## Reliability and security limits
 
 - Application tenant filters are enforced in SQLAlchemy/services. PostgreSQL RLS is absent; do not claim database-enforced tenant isolation.
-- The current DB transport setting is `sslmode=require`, which encrypts but does not verify the database server certificate/hostname. Before using real customer data, configure `verify-full` and a maintained RDS CA trust bundle.
+- Production API and migration tasks use `sslmode=verify-full` and the official RDS global CA bundle baked into `backend/Dockerfile.production`. Configuration verifies a readable CA path and rejects weaker production PostgreSQL modes. No actual RDS TLS handshake has been tested; use the RDS DNS endpoint and verify certificate and hostname in the target account.
 - The database is single-AZ with seven-day automated backup retention and deletion protection. No cloud restore rehearsal was run. The S3 bucket is versioned and has deletion protection; a documented retention/lifecycle plan is still needed.
 - There is no NAT Gateway, WAF, private ECS subnet egress, ALB access log bucket, rate-limiting service, or RLS. Task public IPv4, ALB/LCU, logs, backup, transfer and Bedrock token charges can exceed the nominal USD 100 alert budget.
-- Terraform currently uses local state, has not been provider-validated/planned, and creates public DNS/TLS and billable infrastructure when applied. Use encrypted remote state/locking for team use and review a current regional price calculator result.
+- Terraform currently uses local state and has been provider-validated but not planned/applied. Applying creates public DNS/TLS and billable infrastructure. Use encrypted remote state/locking for team use and review a current regional price calculator result.
 - `desired_count` defaults to 0, but RDS/ALB and networking can still charge. The alert budget does not cap spend.
 - Purchase-order and all other external business-system actions remain mock-only. No email/ERP/HR/finance/ticketing system is invoked.
 - No Airflow or agent orchestration service is deployed. Current workflows use explicit API/service stages; do not add Airflow simply because it is installed locally.

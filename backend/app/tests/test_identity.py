@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -333,7 +334,9 @@ def test_generated_secret_is_accepted_in_production():
     assert all(character in "0123456789abcdef" for character in secret)
 
 
-def test_database_fields_build_a_quoted_tls_url_without_repr_leaking_password(monkeypatch):
+def test_database_fields_build_a_quoted_tls_url_without_repr_leaking_password(
+    monkeypatch, tmp_path
+):
     for key in (
         "DATABASE_URL", "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME",
         "DATABASE_USERNAME", "DATABASE_PASSWORD", "DATABASE_SSLMODE",
@@ -341,6 +344,8 @@ def test_database_fields_build_a_quoted_tls_url_without_repr_leaking_password(mo
     ):
         monkeypatch.delenv(key, raising=False)
     password = "unit:test@secret/path"
+    ca_bundle = tmp_path / "rds-global-bundle.pem"
+    ca_bundle.write_text("synthetic CA bundle placeholder", encoding="ascii")
     settings = Settings(
         _env_file=None,
         DATABASE_HOST="db.example.internal",
@@ -349,13 +354,77 @@ def test_database_fields_build_a_quoted_tls_url_without_repr_leaking_password(mo
         DATABASE_USERNAME="platform_app",
         DATABASE_PASSWORD=password,
         DATABASE_SSLMODE="verify-full",
+        DATABASE_SSLROOTCERT=str(ca_bundle),
         JWT_SECRET_KEY=generate_jwt_secret(),
         environment="production",
     )
     assert settings.database_url.startswith("postgresql+psycopg://platform_app:")
     assert "unit%3Atest%40secret%2Fpath" in settings.database_url
-    assert "sslmode=verify-full" in settings.database_url
+    parsed_database_url = make_url(settings.database_url)
+    assert parsed_database_url.query["sslmode"] == "verify-full"
+    assert parsed_database_url.query["sslrootcert"] == str(ca_bundle)
     assert password not in repr(settings)
+
+
+def test_verify_full_database_url_overrides_weaker_url_mode_and_requires_ca(
+    tmp_path,
+):
+    ca_bundle = tmp_path / "rds-global-bundle.pem"
+    ca_bundle.write_text("synthetic CA bundle placeholder", encoding="ascii")
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL=(
+            "postgresql+psycopg://platform_app:synthetic@db.example.internal/"
+            "enterprise_ai?sslmode=require"
+        ),
+        DATABASE_SSLMODE="verify-full",
+        DATABASE_SSLROOTCERT=str(ca_bundle),
+        JWT_SECRET_KEY=generate_jwt_secret(),
+        environment="production",
+    )
+
+    parsed_database_url = make_url(settings.database_url)
+    assert parsed_database_url.query["sslmode"] == "verify-full"
+    assert parsed_database_url.query["sslrootcert"] == str(ca_bundle)
+
+
+def test_strict_database_tls_fails_clearly_when_ca_bundle_is_missing():
+    with pytest.raises(ValueError, match="DATABASE_SSLROOTCERT.*readable CA bundle"):
+        Settings(
+            _env_file=None,
+            DATABASE_HOST="db.example.internal",
+            DATABASE_NAME="enterprise_ai",
+            DATABASE_USERNAME="platform_app",
+            DATABASE_PASSWORD="synthetic-test-password",
+            DATABASE_SSLMODE="verify-full",
+            JWT_SECRET_KEY=generate_jwt_secret(),
+            environment="production",
+        )
+
+
+def test_production_postgres_refuses_non_verifying_sslmode():
+    with pytest.raises(ValueError, match="verify-full is required for production"):
+        Settings(
+            _env_file=None,
+            DATABASE_URL=(
+                "postgresql+psycopg://platform_app:synthetic@db.example.internal/"
+                "enterprise_ai?sslmode=require"
+            ),
+            JWT_SECRET_KEY=generate_jwt_secret(),
+            environment="production",
+        )
+
+
+def test_local_sqlite_configuration_does_not_require_an_rds_ca_bundle():
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite+pysqlite://",
+        DATABASE_SSLMODE="verify-full",
+        JWT_SECRET_KEY=generate_jwt_secret(),
+        environment="development",
+    )
+
+    assert settings.database_url == "sqlite+pysqlite://"
 
 
 def test_database_fields_are_required_when_database_url_is_absent(monkeypatch):
