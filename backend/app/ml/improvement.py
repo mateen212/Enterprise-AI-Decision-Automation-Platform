@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 from backend.app.ml.schemas import PURCHASE_FEATURES
 from backend.app.audit.service import append_audit_event
 from backend.app.ml.service import _read_artifact, train_purchase_model
-from backend.app.core.config import get_settings
 from backend.app.models import (
     BusinessRequest,
     MLModel,

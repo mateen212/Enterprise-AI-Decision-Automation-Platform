@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.audit.service import append_audit_event
 from backend.app.db.session import get_db
-from backend.app.identity.dependencies import get_current_tenant_id, get_current_user, require_roles
+from backend.app.identity.dependencies import get_current_tenant_id, require_roles
 from backend.app.identity.service import get_or_create_role
 from backend.app.identity.security import hash_password
 from backend.app.api.routes.platform_admin import InvitationAccept

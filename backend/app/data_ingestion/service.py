@@ -1,6 +1,5 @@
 import os
 import tempfile
-import uuid
 
 from sqlalchemy.exc import IntegrityError
 
@@ -17,7 +16,6 @@ from backend.app.models import (
     BusinessRequest,
     ImportError,
     ImportJob,
-    Integration,
 )
 from backend.app.models.entities import (
     BUSINESS_REQUEST_IDENTITY_INDEX,

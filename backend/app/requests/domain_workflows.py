@@ -12,7 +12,6 @@ import re
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from backend.app.audit.service import append_audit_event
 from backend.app.identity.service import get_user_roles

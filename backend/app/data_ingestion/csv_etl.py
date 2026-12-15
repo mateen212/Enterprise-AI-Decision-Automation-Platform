@@ -4,7 +4,7 @@ import io
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from datetime import date, datetime
+from datetime import datetime
 
 from email_validator import EmailNotValidError, validate_email
 from backend.app.requests.validation import validate_request_payload

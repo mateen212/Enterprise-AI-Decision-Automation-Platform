@@ -17,7 +17,6 @@ from backend.app.identity.dependencies import (
 )
 from backend.app.identity.authorization import get_accessible_request
 from backend.app.models import (
-    RequestAttachment,
     RequestStatus,
     User,
 )

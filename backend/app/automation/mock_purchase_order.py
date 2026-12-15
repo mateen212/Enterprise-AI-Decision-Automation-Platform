@@ -12,7 +12,6 @@ from backend.app.models import (
     AutomationAction,
     BusinessRequest,
     Decision,
-    Policy,
     RequestEvent,
     Tenant,
     User,

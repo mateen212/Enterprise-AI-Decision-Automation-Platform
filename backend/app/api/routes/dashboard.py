@@ -10,7 +10,7 @@ from backend.app.identity.dependencies import get_current_tenant_id, get_current
 from backend.app.identity.service import get_user_roles
 from backend.app.models import (
     ApprovalTask, AutomationAction, BusinessRequest, Decision, LLMAnalysis, RequestEvent,
-    MLModel, MLPrediction, User, WorkflowRun,
+    MLPrediction, User, WorkflowRun,
 )
 
 

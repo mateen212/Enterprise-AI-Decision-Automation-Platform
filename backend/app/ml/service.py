@@ -31,7 +31,6 @@ from backend.app.models import (
     MLModelDeployment,
     MLPrediction,
     ModelPromotionApproval,
-    ModelTrainingJob,
     Tenant,
 )
 
